@@ -51,10 +51,26 @@ public sealed class PopupAuthWindow : Window
 
         // 授权流程里再弹的窗口（例如第三方登录再跳转）在弹窗内导航，
         // 不再吞掉请求，避免二次弹窗同样报「无法打开」。
-        core.NewWindowRequested += (_, e) =>
+        core.NewWindowRequested += async (_, e) =>
         {
             e.Handled = true;
-            if (closed || string.IsNullOrWhiteSpace(e.Uri)) return;
+            if (closed) return;
+            var isBlank = string.IsNullOrWhiteSpace(e.Uri)
+                || e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+            if (isBlank)
+            {
+                // 弹窗内再 window.open('about:blank') 占位：同样给真实子弹窗。
+                var deferral = e.GetDeferral();
+                try
+                {
+                    var child = new PopupAuthWindow(environment, onBasicAuth) { Owner = this };
+                    child.Show();
+                    e.NewWindow = await child.InitializeAsync();
+                }
+                catch { }
+                finally { deferral.Complete(); }
+                return;
+            }
             if (MuseUrlHelper.IsPopupAuthUrl(e.Uri) || MuseUrlHelper.IsMusePage(e.Uri))
                 core.Navigate(e.Uri);
             else

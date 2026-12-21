@@ -208,8 +208,15 @@ public sealed class AccountWebHost : IAsyncDisposable
     private async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         e.Handled = true;
-        if (disposing || !IsWebUri(e.Uri)) return;
-        if (!MuseUrlHelper.IsPopupAuthUrl(e.Uri))
+        // 连接器授权常见写法是先 window.open('about:blank') 占位、拿到窗口句柄后
+        // 再把 location 设到授权地址。about:blank 必须同样返回真实弹窗，
+        // 否则网页拿到 null 直接报「无法打开连接页面」。
+        var isBlank = string.IsNullOrWhiteSpace(e.Uri)
+            || e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+        Log.I("MuseWebview", $"new window requested id={AccountId} host={(isBlank ? "about:blank" : MuseUrlHelper.DisplayHost(e.Uri))} userInitiated={e.IsUserInitiated}");
+        if (disposing) return;
+        if (!isBlank && !IsWebUri(e.Uri)) return;
+        if (!isBlank && !MuseUrlHelper.IsPopupAuthUrl(e.Uri))
         {
             App.TryOpenUrl(e.Uri);
             return;
@@ -223,16 +230,18 @@ public sealed class AccountWebHost : IAsyncDisposable
             popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested);
             var owner = Window.GetWindow(Control);
             if (owner != null) popup.Owner = owner;
-            e.NewWindow = await popup.InitializeAsync();
+            // 先显示窗口再初始化 WebView2：未进入可视树的控件
+            // EnsureCoreWebView2Async 可能不完成，弹窗就永远出不来。
             popup.Show();
-            Log.I("MuseWebview", $"auth popup opened id={AccountId} host={MuseUrlHelper.DisplayHost(e.Uri)}");
+            e.NewWindow = await popup.InitializeAsync();
+            Log.I("MuseWebview", $"auth popup opened id={AccountId} host={(isBlank ? "about:blank" : MuseUrlHelper.DisplayHost(e.Uri))}");
         }
         catch (Exception ex)
         {
-            Log.I("MuseWebview", $"auth popup failed id={AccountId} {ex.GetType().Name}");
+            Log.I("MuseWebview", $"auth popup failed id={AccountId} {ex.GetType().Name}: {ex.Message}");
             try { popup?.Close(); } catch { }
-            // 弹窗创建失败时退回外部浏览器，至少让用户能完成授权。
-            App.TryOpenUrl(e.Uri);
+            if (!isBlank)
+                App.TryOpenUrl(e.Uri);
         }
         finally
         {
