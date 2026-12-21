@@ -118,6 +118,13 @@ public static class CredentialArchive
     {
         ArgumentNullException.ThrowIfNull(bundle);
         if (bundle.Version != 1) throw UnsupportedVersion();
+        if (bundle.Settings != null)
+        {
+            CheckText(bundle.Settings.Language, 64);
+            CheckText(bundle.Settings.DownloadDirectory, 4096);
+            bundle.Settings.SidebarBackground ??= "";
+            CheckText(bundle.Settings.SidebarBackground, 64);
+        }
         if (bundle.Accounts is null || bundle.Accounts.Count > MaximumAccounts) throw InvalidContent();
         var totalCookies = 0;
         long totalAvatarBytes = 0;
@@ -126,6 +133,13 @@ public static class CredentialArchive
             if (account is null) throw InvalidContent();
             CheckText(account.Name, 1024);
             CheckText(account.Avatar, 128);
+            CheckText(account.Color, 16);
+            account.Color = AccountJsonCodec.NormalizeColor(account.Color);
+            CheckText(account.Role, 256);
+            account.Email ??= "";
+            CheckText(account.Email, EmailHelper.MaxLength);
+            account.Email = EmailHelper.Normalize(account.Email);
+            if (account.Email.Length == 0) account.EmailManual = false;
             CheckText(account.Proxy, 8192);
             try { _ = ProxyConfiguration.Parse(account.Proxy); }
             catch (Exception ex) when (ex is FormatException or ArgumentException)
@@ -135,6 +149,8 @@ public static class CredentialArchive
             if (account.Tags is null || account.Tags.Count > MaximumTags) throw InvalidContent();
             foreach (var tag in account.Tags) CheckText(tag, 256);
             CheckText(account.AvatarExtension, 5);
+            account.AvatarManual = (account.AvatarManual ?? account.AvatarImage is { Length: > 0 })
+                && account.AvatarImage is { Length: > 0 };
             if (account.AvatarImage is null)
             {
                 if (account.AvatarExtension.Length != 0) throw InvalidContent();
@@ -300,9 +316,9 @@ public static class CredentialArchive
     }
 
     // Read the schema directly instead of deserializing unchecked lists/base64 or accepting last-key-wins JSON.
-    private static readonly string[] BundleFields = ["Version", "CreatedUtc", "Accounts"];
+    private static readonly string[] BundleFields = ["Version", "CreatedUtc", "Accounts", "Settings"];
     private static readonly string[] AccountFields =
-        ["Name", "Avatar", "Proxy", "ForceProxy", "Tags", "AvatarImage", "AvatarExtension", "CookiesCaptured", "Cookies"];
+        ["Name", "Avatar", "Proxy", "ForceProxy", "Tags", "AvatarImage", "AvatarExtension", "CookiesCaptured", "Cookies", "Color", "Role", "Email", "EmailManual", "AvatarManual"];
     private static readonly string[] CookieFields =
         ["Name", "Value", "Domain", "Path", "IsSecure", "IsHttpOnly", "IsSession", "SameSite", "ExpiresUnixSeconds"];
 
@@ -343,10 +359,16 @@ public static class CredentialArchive
                         }
                         Require(ref reader, JsonTokenType.EndArray);
                         break;
+                    case 3:
+                        // Settings 可选（旧包无此字段）；null 表示未携带全局设置。
+                        if (reader.TokenType != JsonTokenType.Null)
+                            bundle.Settings = ReadSettings(ref reader);
+                        break;
                 }
             }
             Require(ref reader, JsonTokenType.EndObject);
-            if (seen != (1 << BundleFields.Length) - 1 || reader.Read()) throw InvalidContent();
+            // 必填 Version/CreatedUtc/Accounts；Settings 可选。
+            if ((seen & 0b0111) != 0b0111 || reader.Read()) throw InvalidContent();
             return bundle;
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or ArgumentException)
@@ -398,11 +420,39 @@ public static class CredentialArchive
                     }
                     Require(ref reader, JsonTokenType.EndArray);
                     break;
+                case 9: account.Color = Text(ref reader, 16); break;
+                case 10: account.Role = Text(ref reader, 256); break;
+                case 11: account.Email = Text(ref reader, EmailHelper.MaxLength); break;
+                case 12: account.EmailManual = Boolean(ref reader); break;
+                case 13: account.AvatarManual = Boolean(ref reader); break;
             }
         }
         Require(ref reader, JsonTokenType.EndObject);
-        if (seen != (1 << AccountFields.Length) - 1) throw InvalidContent();
+        // 必填前 9 项；Color/Role/Email/EmailManual/AvatarManual 可选（旧包无此字段）。
+        if ((seen & 0x1FF) != 0x1FF) throw InvalidContent();
         return account;
+    }
+
+    private static readonly string[] SettingsFields =
+        ["IsDarkTheme", "Language", "DownloadDirectory", "SidebarBackground"];
+
+    private static GlobalSettingsSnapshot ReadSettings(ref Utf8JsonReader reader)
+    {
+        Require(ref reader, JsonTokenType.StartObject);
+        var settings = new GlobalSettingsSnapshot();
+        var seen = 0;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            switch (Property(ref reader, SettingsFields, ref seen))
+            {
+                case 0: settings.IsDarkTheme = Boolean(ref reader); break;
+                case 1: settings.Language = Text(ref reader, 64); break;
+                case 2: settings.DownloadDirectory = Text(ref reader, 4096); break;
+                case 3: settings.SidebarBackground = Text(ref reader, 64); break;
+            }
+        }
+        Require(ref reader, JsonTokenType.EndObject);
+        return settings;
     }
 
     private static CredentialCookie ReadCookie(ref Utf8JsonReader reader)

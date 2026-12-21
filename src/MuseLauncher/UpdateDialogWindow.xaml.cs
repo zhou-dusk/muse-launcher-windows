@@ -69,7 +69,7 @@ public partial class UpdateDialogWindow : Window
         Background = palette.DrawerBg;
         TitleLabel.Foreground = palette.Foreground;
         VersionLabel.Foreground = palette.MutedText;
-        NotesCard.Background = palette.InputBg;
+        NotesCard.Background = palette.CardBg;
         NotesCard.BorderBrush = palette.BorderBrush;
         NotesText.Foreground = palette.Foreground;
         StatusText.Foreground = palette.MutedText;
@@ -80,6 +80,7 @@ public partial class UpdateDialogWindow : Window
         BtnOpenWeb.Background = palette.ButtonBg;
         BtnOpenWeb.Foreground = palette.Foreground;
         BtnDownload.Background = palette.Accent;
+        BtnDownload.Foreground = System.Windows.Media.Brushes.White;
     }
 
     private void OnOpenWebClick(object sender, RoutedEventArgs e)

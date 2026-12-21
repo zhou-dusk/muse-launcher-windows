@@ -4,6 +4,9 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using MuseLauncher.Core;
@@ -17,13 +20,13 @@ public partial class AccountConfigWindow : Window
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
     private readonly Account? original;
     private readonly long accountId;
-    private readonly MergedAccountPool? originalPool;
-    private readonly Account? poolFallbackMember;
     private readonly string avatarDirectory;
     private readonly Action<Account>? save;
-    private readonly Action<MergedAccountPool, bool>? savePool;
     private readonly ThemePalette palette;
+    private readonly bool isNew;
     private readonly CancellationTokenSource lifetime = new();
+    private readonly int accountIndex;
+    private string selectedColor = "";
     private bool testing;
     private bool detecting;
     private string avatarImagePath = "";
@@ -31,15 +34,19 @@ public partial class AccountConfigWindow : Window
     public bool Saved { get; private set; }
     public bool ProxyChanged { get; private set; }
 
-    public AccountConfigWindow(Account account, Action<Account> save, string? avatarDirectory = null, ThemePalette? palette = null)
+    public AccountConfigWindow(Account account, Action<Account> save, string? avatarDirectory = null, ThemePalette? palette = null, bool isNew = false, int accountIndex = 0)
     {
         original = account.Clone();
         accountId = account.Id;
         this.avatarDirectory = Path.GetFullPath(avatarDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MuseLauncher", "Avatars"));
         this.save = save;
-        this.palette = palette ?? ThemePalette.Dark;
+        this.palette = palette ?? ThemePalette.Light;
+        this.isNew = isNew;
+        this.accountIndex = accountIndex;
+        selectedColor = Appearance.NormalizeHex(account.Color);
         InitializeComponent();
+        BuildColorSwatches();
         ApplyLanguage();
         ApplyTheme();
 
@@ -48,50 +55,21 @@ public partial class AccountConfigWindow : Window
         NameInput.Text = account.Name;
         ProxyInput.Text = account.Proxy;
         ForceProxyCheck.IsChecked = account.ForceProxy;
+        RoleInput.Text = account.Role;
+        EmailInput.Text = account.Email;
         TagsInput.Text = string.Join(", ", account.Tags);
         UpdateTile();
-        Loaded += (_, _) => NameInput.Focus();
-        Closed += (_, _) => lifetime.Cancel();
-    }
-
-    /// <summary>合并工作组配置入口：与普通账号共用完全一致的配置面板（头像/名称/统一代理/标签/桌面快捷方式）。</summary>
-    public AccountConfigWindow(
-        MergedAccountPool pool,
-        Account? activeMember,
-        Action<MergedAccountPool, bool> savePool,
-        string? avatarDirectory = null,
-        ThemePalette? palette = null)
-    {
-        originalPool = pool;
-        poolFallbackMember = activeMember;
-        this.avatarDirectory = Path.GetFullPath(avatarDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MuseLauncher", "Avatars"));
-        this.savePool = savePool;
-        this.palette = palette ?? ThemePalette.Dark;
-        InitializeComponent();
-        ApplyLanguage();
-        ApplyTheme();
-
-        var initAvatar = !string.IsNullOrWhiteSpace(pool.Avatar) ? pool.Avatar : (activeMember?.Avatar ?? "m");
-        var initImg = !string.IsNullOrWhiteSpace(pool.AvatarImage) ? pool.AvatarImage : "";
-        var initProxy = !string.IsNullOrWhiteSpace(pool.Proxy) ? pool.Proxy : (activeMember?.Proxy ?? "");
-        var initForce = !string.IsNullOrWhiteSpace(pool.Proxy) ? pool.ForceProxy : (activeMember?.ForceProxy == true);
-
-        AvatarInput.Text = initAvatar;
-        LoadAvatarImage(initImg);
-        NameInput.Text = pool.Name;
-        ProxyInput.Text = initProxy;
-        ForceProxyCheck.IsChecked = initForce;
-        TagsInput.Text = string.Join(", ", pool.Tags);
-        UpdateTile();
+        UpdatePreview();
+        if (isNew) ShortcutBtn.Visibility = Visibility.Collapsed;
         Loaded += (_, _) => NameInput.Focus();
         Closed += (_, _) => lifetime.Cancel();
     }
 
     private void ApplyLanguage()
     {
-        Title = Strings.ConfigTitle;
+        Title = isNew ? Strings.ConfigTitleNew : Strings.ConfigTitle;
         LblAvatar.Text = Strings.ConfigAvatar;
+        LblColor.Text = Strings.ConfigColor;
         UploadAvatarBtn.Content = Strings.ConfigAvatarPick;
         ClearAvatarBtn.Content = Strings.ConfigAvatarReset;
         HintAvatar.Text = Strings.ConfigAvatarHint;
@@ -102,6 +80,11 @@ public partial class AccountConfigWindow : Window
         ForceProxyCheck.Content = Strings.ConfigProxyForceCheck;
         HintProxy1.Text = Strings.ConfigProxyHint;
         HintProxy2.Text = Strings.ConfigProxyHint2;
+        LblRole.Text = Strings.ConfigRole;
+        HintRole.Text = Strings.ConfigRoleHint;
+        LblEmail.Text = Strings.ConfigEmail;
+        ResetEmailBtn.Content = Strings.ConfigEmailAutoRestore;
+        HintEmail.Text = Strings.ConfigEmailHint;
         LblTags.Text = Strings.ConfigTags;
         HintTags.Text = Strings.ConfigTagsFullHint;
         ShortcutBtn.Content = Strings.ConfigShortcutBtn;
@@ -112,29 +95,48 @@ public partial class AccountConfigWindow : Window
 
     private void ApplyTheme()
     {
-        Background = palette.DrawerBg;
-        TilePreview.Background = palette.TileBg;
-        TileText.Foreground = palette.Accent;
-        foreach (var label in new[] { LblAvatar, LblName, LblProxy, LblTags })
-            label.Foreground = palette.Foreground;
-        foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintTags, TestStatus })
+        Background = palette.WindowBg;
+        CardBorder.Background = palette.CardBg;
+        UpdateTileColors();
+        PreviewName.Foreground = palette.Foreground;
+        PreviewRole.Foreground = palette.MutedText;
+        foreach (var label in new[] { LblAvatar, LblColor, LblName, LblProxy, LblRole, LblEmail, LblTags })
+            label.Foreground = palette.SecondaryText;
+        foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintRole, HintEmail, HintTags, TestStatus })
             hint.Foreground = palette.MutedText;
-        ForceProxyCheck.Foreground = palette.SecondaryText;
+        ForceProxyCheck.Foreground = palette.Foreground;
 
-        foreach (var input in new[] { AvatarInput, NameInput, ProxyInput, TagsInput })
+        foreach (var input in new[] { AvatarInput, NameInput, ProxyInput, RoleInput, EmailInput, TagsInput })
         {
             input.Foreground = palette.Foreground;
             input.CaretBrush = palette.Foreground;
-            input.Background = palette.InputBg;
+            input.Background = palette.WindowBg;
             input.BorderBrush = palette.BorderBrush;
         }
-        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestBtn, ShortcutBtn, CancelBtn })
+        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestBtn, ShortcutBtn, ResetEmailBtn })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
+            btn.BorderBrush = palette.BorderBrush;
         }
+        CancelBtn.Background = Brushes.Transparent;
+        CancelBtn.Foreground = palette.SecondaryText;
+        CancelBtn.BorderBrush = palette.BorderBrush;
         SaveBtn.Background = palette.Accent;
+        SaveBtn.Foreground = Brushes.White;
+        BuildColorSwatches();
     }
+
+    private void UpdatePreview()
+    {
+        if (PreviewName == null || NameInput == null) return;
+        var name = NameInput.Text.Trim();
+        PreviewName.Text = name.Length > 0 ? name : Strings.ConfigTitleNew;
+        var role = RoleInput.Text.Trim();
+        PreviewRole.Text = role.Length > 0 ? role : Strings.ConfigRoleHint;
+    }
+
+    private void OnPreviewChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => UpdatePreview();
 
     private static string LimitText(string text, int length)
     {
@@ -184,6 +186,51 @@ public partial class AccountConfigWindow : Window
         TileText.FontSize = display == "m" ? 24 : count <= 1 ? (hasWide ? 20 : 22) : (hasWide ? 15 : 18);
     }
 
+    /// <summary>预览色块底色 = 自选色或按序机身色；浅底深字。</summary>
+    private void UpdateTileColors()
+    {
+        if (TilePreview == null || TileText == null) return;
+        var color = Appearance.AccountColor(selectedColor, accountIndex);
+        TilePreview.Background = new SolidColorBrush(color);
+        var luminance = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B;
+        TileText.Foreground = luminance > 150 ? Appearance.Solid("#1D1D1F") : Brushes.White;
+    }
+
+    /// <summary>颜色圆点：自动 + 六种机身色，选中蓝描边。</summary>
+    private void BuildColorSwatches()
+    {
+        if (ColorPanel == null) return;
+        ColorPanel.Children.Clear();
+        ColorPanel.Children.Add(MakeColorDot("", Strings.ConfigColorAuto,
+            Appearance.GradientBrush("#435058", "#506EA0")));
+        foreach (var hex in Appearance.AccountColors)
+            ColorPanel.Children.Add(MakeColorDot(hex, hex, Appearance.Solid(hex)));
+    }
+
+    private Border MakeColorDot(string hex, string tooltip, Brush brush)
+    {
+        var selected = string.Equals(selectedColor, hex, StringComparison.OrdinalIgnoreCase);
+        var dot = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(17),
+            Background = brush,
+            BorderBrush = selected ? palette.Accent : palette.BorderBrush,
+            BorderThickness = new Thickness(selected ? 2.5 : 1),
+            Margin = new Thickness(0, 0, 10, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = tooltip,
+        };
+        dot.MouseLeftButtonUp += (_, _) =>
+        {
+            selectedColor = hex;
+            UpdateTileColors();
+            BuildColorSwatches();
+        };
+        return dot;
+    }
+
     private void OnAvatarChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => UpdateTile();
 
     private void OnChooseAvatarClick(object sender, RoutedEventArgs e)
@@ -225,28 +272,18 @@ public partial class AccountConfigWindow : Window
         LoadAvatarImage("");
     }
 
+    /// <summary>恢复自动读取：清空邮箱与手动标记，保存后下次进入账号自动识别回填。</summary>
+    private void OnResetEmailClick(object sender, RoutedEventArgs e) => EmailInput.Text = "";
+
     private void OnCreateShortcutClick(object sender, RoutedEventArgs e)
     {
         try
         {
             var avatar = LimitText(AvatarInput.Text.Trim(), 2);
-            if (originalPool != null)
-            {
-                var previewPool = new MergedAccountPool
-                {
-                    Id = originalPool.Id,
-                    Name = LimitText(NameInput.Text.Trim(), 24),
-                    Avatar = string.IsNullOrEmpty(avatar) ? "m" : avatar,
-                    AvatarImage = avatarImagePath,
-                };
-                if (string.IsNullOrWhiteSpace(previewPool.Name)) previewPool.Name = originalPool.Name;
-                var poolPath = DesktopShortcutHelper.CreatePoolShortcut(previewPool, poolFallbackMember, palette);
-                TestStatus.Text = Strings.F(nameof(Strings.ConfigShortcutCreatedFmt), Path.GetFileName(poolPath));
-                return;
-            }
             var preview = original!.Clone();
             preview.Avatar = string.IsNullOrEmpty(avatar) ? "m" : avatar;
             preview.AvatarImage = avatarImagePath;
+            preview.Color = selectedColor;
             var name = LimitText(NameInput.Text.Trim(), 16);
             if (!string.IsNullOrEmpty(name)) preview.Name = name;
 
@@ -297,47 +334,32 @@ public partial class AccountConfigWindow : Window
             var tags = TagsInput.Text.Split(',', '，').Select(t => LimitText(t.Trim(), 8))
                 .Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-            if (originalPool != null && savePool != null)
-            {
-                var safeId = new string(originalPool.Id.Where(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-').ToArray());
-                var draftPool = new MergedAccountPool
-                {
-                    Id = originalPool.Id,
-                    Name = LimitText(NameInput.Text.Trim(), 24),
-                    Avatar = string.IsNullOrEmpty(avatar) ? "m" : avatar,
-                    Proxy = proxy,
-                    ForceProxy = forceProxy,
-                    Tags = tags,
-                    ShortcutToken = originalPool.ShortcutToken,
-                };
-                if (string.IsNullOrWhiteSpace(draftPool.Name)) draftPool.Name = originalPool.Name;
-                var prevProxy = !string.IsNullOrWhiteSpace(originalPool.Proxy) ? originalPool.Proxy : (poolFallbackMember?.Proxy ?? "");
-                var prevForce = !string.IsNullOrWhiteSpace(originalPool.Proxy) ? originalPool.ForceProxy : (poolFallbackMember?.ForceProxy == true);
-                ProxyChanged = draftPool.Proxy != prevProxy || draftPool.ForceProxy != prevForce;
-                if (!ProxyChanged && string.IsNullOrWhiteSpace(originalPool.Proxy))
-                {
-                    draftPool.Proxy = "";
-                    draftPool.ForceProxy = false;
-                }
-                draftPool.AvatarImage = StoreAvatarImage(originalPool.AvatarImage, "pool_" + safeId, out createdAvatar);
-                savePool(draftPool, ProxyChanged);
-                Saved = true;
-                createdAvatar = null;
-                DialogResult = true;
-                return;
-            }
-
             var draft = original!.Clone();
             draft.Avatar = string.IsNullOrEmpty(avatar) ? "m" : avatar;
             var name = LimitText(NameInput.Text.Trim(), 16);
             if (!string.IsNullOrEmpty(name)) draft.Name = name;
             draft.Proxy = proxy;
             draft.ForceProxy = forceProxy;
+            draft.Color = selectedColor;
+            draft.Role = LimitText(RoleInput.Text.Trim(), 16);
+            // 邮箱：手动填/改置 EmailManual（自动识别不再覆盖），清空/恢复自动读取清除标记；格式不对不保存。
+            var emailText = EmailInput.Text.Trim();
+            if (emailText.Length > 0 && !EmailHelper.IsValid(emailText))
+                throw new FormatException(Strings.ConfigEmailInvalid);
+            draft.Email = EmailHelper.Normalize(emailText);
+            // 自动识别的邮箱原样保存仍保持自动；手动改动才锁定。
+            draft.EmailManual = draft.Email.Length > 0
+                && (original.EmailManual
+                    || !string.Equals(draft.Email, original.Email, StringComparison.OrdinalIgnoreCase));
             draft.Tags = tags;
 
             // 账密与用户名中的 country/session 同样属于生效配置，不能只比较网关地址。
             ProxyChanged = draft.Proxy != original.Proxy || draft.ForceProxy != original.ForceProxy;
-            draft.AvatarImage = StoreAvatarImage(original.AvatarImage, accountId.ToString(), out createdAvatar);
+            draft.AvatarImage = StoreAvatarImage(original.AvatarImage, isNew ? "new" : accountId.ToString(), out createdAvatar);
+            // 手动选图置 AvatarManual（自动读取不覆盖）；恢复自动头像（清空图片）清除标记；
+            // 未动图片保持原标记（自动头像原样保存仍为自动）。
+            draft.AvatarManual = draft.AvatarImage.Length > 0
+                && (avatarImagePath != original.AvatarImage || original.AvatarManual);
             save!(draft);
 
             Saved = true;

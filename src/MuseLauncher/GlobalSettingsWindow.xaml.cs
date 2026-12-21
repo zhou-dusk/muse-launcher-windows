@@ -1,122 +1,92 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using MuseLauncher.Core;
 
 namespace MuseLauncher;
 
-/// <summary>全局设置弹窗：统一收敛外观主题、界面语言、自动审批分级、主任务面板开关、下载目录、凭证迁移与在线更新。</summary>
+/// <summary>全局设置弹窗：统一收敛外观主题、界面语言、下载目录、凭证迁移、诊断导出与在线更新。</summary>
 public partial class GlobalSettingsWindow : Window
 {
     private readonly Func<bool> toggleTheme;
     private readonly Func<string, string> setLanguage;
-    private readonly Func<int, int> setAutoApproveLevel;
-    private readonly Func<bool> toggleTaskBoard;
-    private readonly Func<bool> toggleSharedSpace;
-    private readonly Func<bool> toggleSharedAutoArchive;
     private readonly Func<string> pickDownloadDir;
     private readonly Func<string> resetDownloadDir;
     private readonly Action openCredentials;
+    private readonly Action exportDiagnostics;
     private readonly Action checkUpdate;
+    private readonly Func<string, string> setSidebarBackground;
+    private readonly Func<string> pickSidebarBackgroundImage;
+    private string sidebarBackgroundId;
     private readonly bool hasUpdate;
     private readonly string currentVersion;
     private bool isDarkTheme;
     private string currentLanguagePref;
-    private bool taskBoardEnabled;
-    private bool sharedSpaceEnabled;
-    private bool sharedAutoArchiveEnabled;
     private string currentDownloadDir;
-    private bool suppressLevelEvents = true;
     private ThemePalette palette;
 
     public GlobalSettingsWindow(
         bool isDarkTheme,
         string languagePref,
-        int autoApproveLevel,
-        bool taskBoardEnabled,
-        bool sharedSpaceEnabled,
-        bool sharedAutoArchiveEnabled,
         string downloadDir,
         string currentVersion,
         bool hasUpdate,
         Func<bool> toggleTheme,
         Func<string, string> setLanguage,
-        Func<int, int> setAutoApproveLevel,
-        Func<bool> toggleTaskBoard,
-        Func<bool> toggleSharedSpace,
-        Func<bool> toggleSharedAutoArchive,
         Func<string> pickDownloadDir,
         Func<string> resetDownloadDir,
         Action openCredentials,
-        Action checkUpdate)
+        Action exportDiagnostics,
+        Action checkUpdate,
+        string sidebarBackground = "gradient-e",
+        Func<string, string>? setSidebarBackground = null,
+        Func<string>? pickSidebarBackgroundImage = null)
     {
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
-        this.taskBoardEnabled = taskBoardEnabled;
-        this.sharedSpaceEnabled = sharedSpaceEnabled;
-        this.sharedAutoArchiveEnabled = sharedAutoArchiveEnabled;
         currentDownloadDir = downloadDir ?? "";
         this.toggleTheme = toggleTheme;
         this.setLanguage = setLanguage;
-        this.setAutoApproveLevel = setAutoApproveLevel;
-        this.toggleTaskBoard = toggleTaskBoard;
-        this.toggleSharedSpace = toggleSharedSpace;
-        this.toggleSharedAutoArchive = toggleSharedAutoArchive;
         this.pickDownloadDir = pickDownloadDir;
         this.resetDownloadDir = resetDownloadDir;
         this.openCredentials = openCredentials;
+        this.exportDiagnostics = exportDiagnostics;
         this.checkUpdate = checkUpdate;
         this.hasUpdate = hasUpdate;
+        sidebarBackgroundId = sidebarBackground;
+        this.setSidebarBackground = setSidebarBackground ?? (id => id);
+        this.pickSidebarBackgroundImage = pickSidebarBackgroundImage ?? (() => sidebarBackgroundId);
         this.currentVersion = currentVersion;
         palette = ThemePalette.For(isDarkTheme);
 
         InitializeComponent();
-        SelectLevelRadio(autoApproveLevel);
-        suppressLevelEvents = false;
+        BuildBackgroundSwatches();
         ApplyLanguage();
-        RefreshDynamicText(autoApproveLevel);
+        RefreshDynamicText();
         ApplyTheme();
-    }
-
-    private void SelectLevelRadio(int level)
-    {
-        var clamped = AutoApproveHelper.ClampLevel(level);
-        RbLevel0.IsChecked = clamped == AutoApproveHelper.LevelOff;
-        RbLevel1.IsChecked = clamped == AutoApproveHelper.LevelForeground;
-        RbLevel2.IsChecked = clamped == AutoApproveHelper.LevelMultiAccount;
-        RbLevel3.IsChecked = clamped == AutoApproveHelper.LevelFullBackground;
     }
 
     private void ApplyLanguage()
     {
         Title = Strings.GsTitle;
         LblTheme.Text = Strings.GsThemeTitle;
+        LblBackground.Text = Strings.GsBackgroundTitle;
+        SubBackground.Text = Strings.GsBackgroundSub;
+        BtnPickBackgroundImage.Content = Strings.GsBackgroundPickImage;
+        BtnResetBackground.Content = Strings.GsBackgroundReset;
         LblLanguage.Text = Strings.GsLangTitle;
         BtnLangSystem.Content = Strings.GsLangSystem;
         BtnLangZh.Content = Strings.GsLangZh;
         BtnLangEn.Content = Strings.GsLangEn;
 
-        LblAutoApprove.Text = Strings.GsAutoApproveTitle;
-        SubAutoApprove.Text = Strings.GsAutoApproveHint;
-        TxtL0Title.Text = Strings.GsAutoApproveL0Title;
-        TxtL0Desc.Text = Strings.GsAutoApproveL0Desc;
-        TxtL1Title.Text = Strings.GsAutoApproveL1Title;
-        TxtL1Desc.Text = Strings.GsAutoApproveL1Desc;
-        TxtL2Title.Text = Strings.GsAutoApproveL2Title;
-        TxtL2Desc.Text = Strings.GsAutoApproveL2Desc;
-        TxtL3Title.Text = Strings.GsAutoApproveL3Title;
-        TxtL3Desc.Text = Strings.GsAutoApproveL3Desc;
-
-        LblTaskBoard.Text = Strings.GsTaskBoardTitle;
-        SubTaskBoard.Text = Strings.GsTaskBoardSub;
-
-        LblSharedSpace.Text = Strings.GsSharedSpaceTitle;
-        SubSharedSpace.Text = Strings.GsSharedSpaceSub;
-        LblSharedAutoArchive.Text = Strings.GsSharedAutoArchiveLabel;
-
         LblDownload.Text = Strings.GsDownloadTitle;
         BtnResetDir.Content = Strings.GsDownloadReset;
         BtnPickDir.Content = Strings.GsDownloadPick;
+
+        LblDiagnostics.Text = Strings.GsDiagnosticsTitle;
+        SubDiagnostics.Text = Strings.GsDiagnosticsSub;
+        BtnExportDiagnostics.Content = Strings.GsDiagnosticsBtn;
 
         LblCredentials.Text = Strings.GsCredentialsTitle;
         SubCredentials.Text = Strings.GsCredentialsSub;
@@ -126,7 +96,7 @@ public partial class GlobalSettingsWindow : Window
         BtnClose.Content = Strings.GsDone;
     }
 
-    private void RefreshDynamicText(int level)
+    private void RefreshDynamicText()
     {
         SubTheme.Text = isDarkTheme ? Strings.GsThemeSubDark : Strings.GsThemeSubLight;
         BtnThemeToggle.Content = isDarkTheme ? Strings.GsThemeBtnToLight : Strings.GsThemeBtnToDark;
@@ -138,14 +108,6 @@ public partial class GlobalSettingsWindow : Window
             _ => Strings.GsLangSubSystem,
         };
         RefreshLanguageButtonsVisual();
-
-        AutoApproveBadge.Text = level == AutoApproveHelper.LevelOff
-            ? Strings.GsAutoApproveOff
-            : $"L{level} · {Strings.AutoApproveLevelShortName(level)}";
-        AutoApproveBadge.Foreground = level > AutoApproveHelper.LevelOff ? palette.Accent : palette.MutedText;
-
-        RefreshTaskBoardToggleVisual();
-        RefreshSharedSpaceToggleVisual();
 
         SubDownload.Text = string.IsNullOrWhiteSpace(currentDownloadDir) ? Strings.GsDownloadDefault : currentDownloadDir;
         BtnResetDir.Visibility = string.IsNullOrWhiteSpace(currentDownloadDir) ? Visibility.Collapsed : Visibility.Visible;
@@ -169,47 +131,79 @@ public partial class GlobalSettingsWindow : Window
         btn.Foreground = selected ? Brushes.White : palette.Foreground;
     }
 
-    private void RefreshTaskBoardToggleVisual()
-    {
-        BtnTaskBoardToggle.Content = taskBoardEnabled ? Strings.GsStateOn : Strings.GsStateOff;
-        BtnTaskBoardToggle.Background = taskBoardEnabled ? palette.Accent : palette.ButtonBg;
-        BtnTaskBoardToggle.Foreground = taskBoardEnabled ? Brushes.White : palette.Foreground;
-    }
-
-    private void RefreshSharedSpaceToggleVisual()
-    {
-        BtnSharedSpaceToggle.Content = sharedSpaceEnabled ? Strings.GsStateOn : Strings.GsStateOff;
-        BtnSharedSpaceToggle.Background = sharedSpaceEnabled ? palette.Accent : palette.ButtonBg;
-        BtnSharedSpaceToggle.Foreground = sharedSpaceEnabled ? Brushes.White : palette.Foreground;
-
-        BtnSharedAutoArchiveToggle.Content = sharedAutoArchiveEnabled ? Strings.GsStateOn : Strings.GsStateOff;
-        BtnSharedAutoArchiveToggle.Background = sharedAutoArchiveEnabled ? palette.Accent : palette.ButtonBg;
-        BtnSharedAutoArchiveToggle.Foreground = sharedAutoArchiveEnabled ? Brushes.White : palette.Foreground;
-    }
-
     private void ApplyTheme()
     {
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSharedSpace, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardBackground, CardLanguage, CardDownload, CardCredentials, CardDiagnostics, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSharedSpace, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblBackground, LblLanguage, LblDownload, LblCredentials, LblDiagnostics, LblUpdate })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSharedSpace, LblSharedAutoArchive, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
+        foreach (var sub in new[] { SubTheme, SubBackground, SubLanguage, SubDownload, SubCredentials, SubDiagnostics, SubUpdate })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate })
+        foreach (var btn in new[] { BtnThemeToggle, BtnPickBackgroundImage, BtnResetBackground, BtnResetDir, BtnPickDir, BtnCredentials, BtnExportDiagnostics, BtnCheckUpdate })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
+            btn.BorderBrush = palette.BorderBrush;
         }
         RefreshLanguageButtonsVisual();
-        RefreshTaskBoardToggleVisual();
-        RefreshSharedSpaceToggleVisual();
         if (hasUpdate)
         {
             BtnCheckUpdate.Background = palette.Accent;
             BtnCheckUpdate.Foreground = Brushes.White;
         }
         BtnClose.Background = palette.Accent;
+        BtnClose.Foreground = Brushes.White;
+        BtnClose.BorderBrush = palette.Accent;
+        BuildBackgroundSwatches();
+    }
+
+    /// <summary>背景色板：六版渐变 + 纯色 + 当前图片（若已选），选中蓝描边。</summary>
+    private void BuildBackgroundSwatches()
+    {
+        if (BackgroundPanel == null) return;
+        BackgroundPanel.Children.Clear();
+        foreach (var preset in Appearance.Gradients.Concat(Appearance.Solids))
+            BackgroundPanel.Children.Add(MakeSwatch(preset.Id, preset.Name, preset.CreateBrush()));
+        if (sidebarBackgroundId == Appearance.ImageBackgroundId)
+            BackgroundPanel.Children.Add(MakeSwatch(Appearance.ImageBackgroundId,
+                Strings.GsBackgroundImage, Appearance.GradientBrush("#DBEAFE", "#FCE7F3")));
+    }
+
+    private Border MakeSwatch(string id, string name, Brush brush)
+    {
+        var selected = sidebarBackgroundId == id;
+        var swatch = new Border
+        {
+            Width = 62,
+            Height = 42,
+            CornerRadius = new CornerRadius(12),
+            Background = brush,
+            BorderBrush = selected ? palette.Accent : palette.BorderBrush,
+            BorderThickness = new Thickness(selected ? 2.5 : 1),
+            Margin = new Thickness(0, 0, 8, 8),
+            Cursor = Cursors.Hand,
+            ToolTip = name,
+        };
+        swatch.MouseLeftButtonUp += (_, _) =>
+        {
+            if (id == Appearance.ImageBackgroundId) return;
+            sidebarBackgroundId = setSidebarBackground(id);
+            BuildBackgroundSwatches();
+        };
+        return swatch;
+    }
+
+    private void OnPickBackgroundImageClick(object sender, RoutedEventArgs e)
+    {
+        sidebarBackgroundId = pickSidebarBackgroundImage();
+        BuildBackgroundSwatches();
+    }
+
+    private void OnResetBackgroundClick(object sender, RoutedEventArgs e)
+    {
+        sidebarBackgroundId = setSidebarBackground(Appearance.DefaultBackgroundId);
+        BuildBackgroundSwatches();
     }
 
     private void OnThemeToggleClick(object sender, RoutedEventArgs e)
@@ -217,7 +211,7 @@ public partial class GlobalSettingsWindow : Window
         isDarkTheme = toggleTheme();
         palette = ThemePalette.For(isDarkTheme);
         ApplyTheme();
-        RefreshDynamicText(CurrentSelectedLevel());
+        RefreshDynamicText();
     }
 
     private void OnLangSystemClick(object sender, RoutedEventArgs e) => SwitchLanguage(LanguageHelper.System);
@@ -229,50 +223,7 @@ public partial class GlobalSettingsWindow : Window
         if (chosen == currentLanguagePref) return;
         currentLanguagePref = LanguageHelper.Normalize(setLanguage(chosen));
         ApplyLanguage();
-        RefreshDynamicText(CurrentSelectedLevel());
-    }
-
-    private void OnTaskBoardToggleClick(object sender, RoutedEventArgs e)
-    {
-        taskBoardEnabled = toggleTaskBoard();
-        RefreshTaskBoardToggleVisual();
-    }
-
-    private void OnSharedSpaceToggleClick(object sender, RoutedEventArgs e)
-    {
-        sharedSpaceEnabled = toggleSharedSpace();
-        RefreshSharedSpaceToggleVisual();
-    }
-
-    private void OnSharedAutoArchiveToggleClick(object sender, RoutedEventArgs e)
-    {
-        sharedAutoArchiveEnabled = toggleSharedAutoArchive();
-        RefreshSharedSpaceToggleVisual();
-    }
-
-    private int CurrentSelectedLevel()
-    {
-        if (RbLevel3.IsChecked == true) return AutoApproveHelper.LevelFullBackground;
-        if (RbLevel2.IsChecked == true) return AutoApproveHelper.LevelMultiAccount;
-        if (RbLevel1.IsChecked == true) return AutoApproveHelper.LevelForeground;
-        return AutoApproveHelper.LevelOff;
-    }
-
-    private void OnLevelChecked(object sender, RoutedEventArgs e)
-    {
-        if (suppressLevelEvents) return;
-        var chosen = CurrentSelectedLevel();
-        var applied = setAutoApproveLevel(chosen);
-        if (applied != chosen)
-        {
-            suppressLevelEvents = true;
-            SelectLevelRadio(applied);
-            suppressLevelEvents = false;
-        }
-        AutoApproveBadge.Text = applied == AutoApproveHelper.LevelOff
-            ? Strings.GsAutoApproveOff
-            : $"L{applied} · {Strings.AutoApproveLevelShortName(applied)}";
-        AutoApproveBadge.Foreground = applied > AutoApproveHelper.LevelOff ? palette.Accent : palette.MutedText;
+        RefreshDynamicText();
     }
 
     private void OnPickDirClick(object sender, RoutedEventArgs e)
@@ -294,6 +245,8 @@ public partial class GlobalSettingsWindow : Window
         Close();
         openCredentials();
     }
+
+    private void OnExportDiagnosticsClick(object sender, RoutedEventArgs e) => exportDiagnostics();
 
     private void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {

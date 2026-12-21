@@ -6,6 +6,7 @@ public sealed class CredentialBundle
     public int Version { get; set; } = 1;
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<CredentialAccount> Accounts { get; set; } = new();
+    public GlobalSettingsSnapshot? Settings { get; set; }
 }
 
 public sealed class CredentialAccount
@@ -14,9 +15,15 @@ public sealed class CredentialAccount
     public string Avatar { get; set; } = "m";
     public string Proxy { get; set; } = "";
     public bool ForceProxy { get; set; }
+    public string Color { get; set; } = "";
+    public string Role { get; set; } = "";
+    public string Email { get; set; } = "";
+    public bool EmailManual { get; set; }
     public List<string> Tags { get; set; } = new();
     public byte[]? AvatarImage { get; set; }
     public string AvatarExtension { get; set; } = "";
+    /// <summary>手动头像标记；null = 旧包无此字段，有图片时按手动处理。</summary>
+    public bool? AvatarManual { get; set; }
     public bool CookiesCaptured { get; set; }
     public List<CredentialCookie> Cookies { get; set; } = new();
 }

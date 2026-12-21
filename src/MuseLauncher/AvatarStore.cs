@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -36,11 +37,45 @@ public static class AvatarStore
         source.EndInit();
         source.Freeze();
 
+        var (png, resized) = EncodeSquarePng(source);
+        Directory.CreateDirectory(AvatarsRoot);
+        var fileName = $"acct_{accountId}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.png";
+        var targetPath = Path.Combine(AvatarsRoot, fileName);
+        WriteAtomic(targetPath, png);
+        Cache[targetPath] = resized;
+        return fileName;
+    }
+
+    /// <summary>
+    /// 自动读取的头像字节：居中裁方缩到 128×128 PNG，存入账号头像目录，
+    /// 文件名含内容哈希（同图同名，重复读取不产生新文件），返回完整路径。
+    /// </summary>
+    public static string ImportBytes(string directory, long accountId, byte[] bytes)
+    {
+        var source = new BitmapImage();
+        source.BeginInit();
+        source.CacheOption = BitmapCacheOption.OnLoad;
+        using (var ms = new MemoryStream(bytes))
+        {
+            source.StreamSource = ms;
+            source.EndInit();
+        }
+        source.Freeze();
+        var (png, resized) = EncodeSquarePng(source);
+        Directory.CreateDirectory(directory);
+        var hash = Convert.ToHexString(SHA256.HashData(png))[..16].ToLowerInvariant();
+        var targetPath = Path.Combine(directory, $"acct{accountId}-auto-{hash}.png");
+        if (!File.Exists(targetPath)) WriteAtomic(targetPath, png);
+        Cache[targetPath] = resized;
+        return targetPath;
+    }
+
+    private static (byte[] Png, BitmapSource Resized) EncodeSquarePng(BitmapSource source)
+    {
         var width = source.PixelWidth;
         var height = source.PixelHeight;
         if (width <= 0 || height <= 0)
             throw new InvalidDataException("无法解码该图片文件");
-
         var side = Math.Min(width, height);
         var x = (width - side) / 2;
         var y = (height - side) / 2;
@@ -48,21 +83,18 @@ public static class AvatarStore
         var scale = (double)AvatarSizePx / side;
         BitmapSource resized = new TransformedBitmap(cropped, new ScaleTransform(scale, scale));
         resized.Freeze();
-
-        Directory.CreateDirectory(AvatarsRoot);
-        var fileName = $"acct_{accountId}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.png";
-        var targetPath = Path.Combine(AvatarsRoot, fileName);
-        var tempPath = targetPath + ".tmp";
-
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(resized));
-        using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            encoder.Save(fs);
-        }
+        using var ms = new MemoryStream();
+        encoder.Save(ms);
+        return (ms.ToArray(), resized);
+    }
+
+    private static void WriteAtomic(string targetPath, byte[] bytes)
+    {
+        var tempPath = targetPath + ".tmp";
+        File.WriteAllBytes(tempPath, bytes);
         File.Move(tempPath, targetPath, overwrite: true);
-        Cache[targetPath] = resized;
-        return fileName;
     }
 
     public static BitmapSource? LoadImage(string? pathOrFileName)
@@ -120,6 +152,11 @@ public static class AvatarStore
     /// 创建圆角头像块：优先显示自定义图片，否则按字符数与宽字符（中文/Emoji）自适应字号单行居中显示。
     /// </summary>
     public static Border MakeAvatarTile(double size, string? text, string? avatarImage, ThemePalette palette)
+        => MakeAvatarTile(size, text, avatarImage, palette, null, 0);
+
+    /// <summary>带账号颜色的头像块：色块底 = 自选色或按序机身色，文字白色（粉色底用深字保可读）。</summary>
+    public static Border MakeAvatarTile(double size, string? text, string? avatarImage, ThemePalette palette,
+        string? colorHex, int index)
     {
         var corner = size * 0.28;
         var bitmap = LoadImage(avatarImage);
@@ -136,6 +173,11 @@ public static class AvatarStore
             };
         }
 
+        var tileColor = Appearance.AccountColor(colorHex, index);
+        var tileBrush = new SolidColorBrush(tileColor); tileBrush.Freeze();
+        // 浅色底（粉/沙漠金）用深字，其余白字。
+        var luminance = 0.299 * tileColor.R + 0.587 * tileColor.G + 0.114 * tileColor.B;
+        var tileFg = luminance > 150 ? Appearance.Solid("#1D1D1F") : Brushes.White;
         var display = string.IsNullOrWhiteSpace(text) ? "m" : text.Trim();
         var (fontSize, isDefaultM, isWideOrMulti) = ComputeAdaptiveTypography(size, display);
         var textBlock = new TextBlock
@@ -145,7 +187,7 @@ public static class AvatarStore
             FontWeight = FontWeights.Bold,
             FontStyle = isDefaultM ? FontStyles.Italic : FontStyles.Normal,
             FontSize = fontSize,
-            Foreground = palette.Accent,
+            Foreground = tileFg,
             TextWrapping = TextWrapping.NoWrap,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -159,7 +201,7 @@ public static class AvatarStore
                 Width = size,
                 Height = size,
                 CornerRadius = new CornerRadius(corner),
-                Background = palette.TileBg,
+                Background = tileBrush,
                 Padding = new Thickness(size * 0.08),
                 Child = new Viewbox
                 {
@@ -175,7 +217,7 @@ public static class AvatarStore
             Width = size,
             Height = size,
             CornerRadius = new CornerRadius(corner),
-            Background = palette.TileBg,
+            Background = tileBrush,
             Child = textBlock,
         };
     }

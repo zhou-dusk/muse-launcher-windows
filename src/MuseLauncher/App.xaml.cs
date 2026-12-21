@@ -23,6 +23,8 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        ProxySecretDpapi.Install();
+        InstallCrashLogging();
         Strings.SetLanguage(LanguageHelper.System);
         try
         {
@@ -62,6 +64,26 @@ public partial class App : Application
                 MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    /// <summary>未处理异常写入日志文件（只记类型与堆栈，堆栈经 Log 脱敏）。</summary>
+    private void InstallCrashLogging()
+    {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            Log.I("Crash", $"dispatcher unhandled: {args.Exception.GetType().FullName}\n{args.Exception.StackTrace}");
+            args.Handled = true; // 记录后不让单个窗口异常拖垮整个应用
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            var ex = args.ExceptionObject as Exception;
+            Log.I("Crash", $"appdomain unhandled terminating={args.IsTerminating}: {ex?.GetType().FullName}\n{ex?.StackTrace}");
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            Log.I("Crash", $"unobserved task: {args.Exception.GetType().FullName}\n{args.Exception.StackTrace}");
+            args.SetObserved();
+        };
     }
 
     protected override void OnExit(ExitEventArgs e)

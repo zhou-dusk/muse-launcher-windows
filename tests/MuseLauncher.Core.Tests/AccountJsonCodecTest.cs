@@ -128,4 +128,34 @@ public class AccountJsonCodecTest
         Assert.Equal("老账号", back[0].Name);
         Assert.Equal("主力", back[0].Tags[0]);
     }
+
+    [Fact]
+    public void RoundTrip_PreservesRole()
+    {
+        var account = new Account(7, "墨墨") { Role = "实验" };
+        var back = AccountJsonCodec.FromJsonOrNull(AccountJsonCodec.ToJson(new[] { account }))!;
+        Assert.Equal("实验", Assert.Single(back).Role);
+    }
+
+    [Fact]
+    public void ProxyPassword_StoredEncryptedWhenProtectorInstalled()
+    {
+        ProxySecretProtector.Protect = plain => "enc:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(plain));
+        ProxySecretProtector.Unprotect = secret => secret.StartsWith("enc:")
+            ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(secret[4..])) : null;
+        try
+        {
+            var account = new Account(8, "a") { Proxy = "http://user:s3cret@1.2.3.4:8080" };
+            var json = AccountJsonCodec.ToJson(new[] { account })!;
+            Assert.DoesNotContain("s3cret", json);
+            Assert.Contains("proxySecret", json);
+            var back = AccountJsonCodec.FromJsonOrNull(json)!;
+            Assert.Equal("http://user:s3cret@1.2.3.4:8080", Assert.Single(back).Proxy);
+        }
+        finally
+        {
+            ProxySecretProtector.Protect = null;
+            ProxySecretProtector.Unprotect = null;
+        }
+    }
 }

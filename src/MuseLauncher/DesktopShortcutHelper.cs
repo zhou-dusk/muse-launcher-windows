@@ -20,20 +20,9 @@ public static class DesktopShortcutHelper
 
     public static string CreateAccountShortcut(Account account, ThemePalette palette)
     {
-        var iconPath = BuildIcon($"acct_{account.Id}.ico", account.Avatar, account.AvatarImage, palette);
+        var iconPath = BuildIcon($"acct_{account.Id}.ico", account.Avatar, account.AvatarImage, palette, account.Color);
         var displayName = string.IsNullOrWhiteSpace(account.Name) ? $"Muse {account.Id}" : account.Name;
         return WriteShortcut(displayName, $"--start_account={account.Id} --fullscreen=true", iconPath);
-    }
-
-    public static string CreatePoolShortcut(MergedAccountPool pool, Account? fallbackMember, ThemePalette palette)
-    {
-        var safeId = new string((pool.Id ?? "pool").Where(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-').ToArray());
-        if (safeId.Length == 0) safeId = "pool";
-        var avatar = !string.IsNullOrWhiteSpace(pool.Avatar) ? pool.Avatar : (fallbackMember?.Avatar ?? "m");
-        var avatarImg = !string.IsNullOrWhiteSpace(pool.AvatarImage) ? pool.AvatarImage : (fallbackMember?.AvatarImage ?? "");
-        var iconPath = BuildIcon($"pool_{safeId}.ico", avatar, avatarImg, palette);
-        var displayName = string.IsNullOrWhiteSpace(pool.Name) ? "Muse Pool" : pool.Name;
-        return WriteShortcut(displayName, $"--start_pool={safeId} --fullscreen=true", iconPath);
     }
 
     private static string WriteShortcut(string displayName, string arguments, string iconPath)
@@ -76,13 +65,13 @@ public static class DesktopShortcutHelper
         }
     }
 
-    private static string BuildIcon(string fileName, string? avatar, string? avatarImage, ThemePalette palette)
+    private static string BuildIcon(string fileName, string? avatar, string? avatarImage, ThemePalette palette, string? color = null)
     {
         Directory.CreateDirectory(IconsRoot);
         var iconPath = Path.Combine(IconsRoot, fileName);
         const int size = 64;
 
-        var tile = AvatarStore.MakeAvatarTile(size, avatar, avatarImage, palette);
+        var tile = AvatarStore.MakeAvatarTile(size, avatar, avatarImage, palette, color, 0);
         tile.Measure(new Size(size, size));
         tile.Arrange(new Rect(0, 0, size, size));
         tile.UpdateLayout();

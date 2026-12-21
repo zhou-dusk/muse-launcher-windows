@@ -112,6 +112,39 @@ public sealed class AccountsStore
         }
     }
 
+    /// <summary>按新增窗口填写的草稿创建账号（名称为空时用默认名），并设为当前账号。</summary>
+    public Account AddNew(Account draft)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        lock (gate)
+        {
+            var id = nextId;
+            while (accounts.Any(account => account.Id == id) || isIdReserved(id))
+            {
+                if (id == long.MaxValue) throw new InvalidOperationException("账号 ID 已耗尽");
+                id = checked(id + 1);
+            }
+            if (id == long.MaxValue) throw new InvalidOperationException("账号 ID 已耗尽");
+            var added = new Account(id, string.IsNullOrWhiteSpace(draft.Name) ? "Muse " + id : draft.Name)
+            {
+                Avatar = string.IsNullOrEmpty(draft.Avatar) ? "m" : draft.Avatar,
+                AvatarImage = draft.AvatarImage,
+                AvatarManual = draft.AvatarManual && draft.AvatarImage.Length > 0,
+                Proxy = draft.Proxy,
+                ForceProxy = draft.ForceProxy,
+                Color = draft.Color,
+                Role = draft.Role,
+                Email = EmailHelper.Normalize(draft.Email),
+                EmailManual = draft.EmailManual && EmailHelper.IsValid(draft.Email),
+                Tags = new List<string>(draft.Tags),
+            };
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate.Add(added);
+            Persist(candidate, checked(id + 1), id);
+            return added.Clone();
+        }
+    }
+
     public IReadOnlyList<Account> AppendImported(IReadOnlyList<Account> drafts, Action<IReadOnlyList<Account>>? prepare = null)
     {
         ArgumentNullException.ThrowIfNull(drafts);
@@ -136,8 +169,13 @@ public sealed class AccountsStore
                 {
                     Avatar = draft.Avatar,
                     AvatarImage = draft.AvatarImage,
+                    AvatarManual = draft.AvatarManual && draft.AvatarImage.Length > 0,
                     Proxy = draft.Proxy,
                     ForceProxy = draft.ForceProxy,
+                    Color = draft.Color,
+                    Role = draft.Role,
+                    Email = EmailHelper.Normalize(draft.Email),
+                    EmailManual = draft.EmailManual && EmailHelper.IsValid(draft.Email),
                     Tags = new List<string>(draft.Tags),
                     Logged = false,
                 });
@@ -230,6 +268,72 @@ public sealed class AccountsStore
         }
     }
 
+    /// <summary>
+    /// 每次进入账号识别到的邮箱：手动填写的值优先，自动识别不覆盖；
+    /// 非手动时以识别结果更新；与现值相同不落盘。返回是否更新。
+    /// </summary>
+    public bool TrySetDetectedEmail(long id, string? email)
+    {
+        var normalized = EmailHelper.Normalize(email);
+        if (normalized.Length == 0) return false;
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || accounts[index].EmailManual
+                || string.Equals(accounts[index].Email, normalized, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].Email = normalized;
+            candidate[index].EmailManual = false;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 自动读取到的头像：手动头像不覆盖；与现值相同不落盘。
+    /// 返回是否更新，previous 为被替换的旧头像路径（调用方清理旧自动文件）。
+    /// 未登录不清头像（与邮箱不同，保留已读头像）。
+    /// </summary>
+    public bool TrySetDetectedAvatar(long id, string? imagePath, out string previous)
+    {
+        previous = "";
+        var path = (imagePath ?? "").Trim();
+        if (path.Length == 0) return false;
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || accounts[index].AvatarManual
+                || string.Equals(accounts[index].AvatarImage, path, StringComparison.OrdinalIgnoreCase))
+                return false;
+            previous = accounts[index].AvatarImage;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].AvatarImage = path;
+            candidate[index].AvatarManual = false;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 检测为未登录时自动邮箱置空；手动值与标记保留（列表显示「未登录」，
+    /// 重新登录后恢复显示手动值）。已为空或手动不落盘。返回是否更新。
+    /// </summary>
+    public bool ClearEmail(long id)
+    {
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || accounts[index].EmailManual || accounts[index].Email.Length == 0)
+                return false;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].Email = "";
+            candidate[index].EmailManual = false;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
     public void SetLogged(long id, bool logged)
     {
         lock (gate)
@@ -239,10 +343,21 @@ public sealed class AccountsStore
         }
     }
 
+    public bool IsSidebarExpanded() { lock (gate) return prefs.GetBoolean("sidebarExpanded", false); }
+    public void SetSidebarExpanded(bool value) { lock (gate) prefs.PutBoolean("sidebarExpanded", value); }
+
     public bool IsFullscreen() { lock (gate) return prefs.GetBoolean("fullscreen", false); }
     public void SetFullscreen(bool value) { lock (gate) prefs.PutBoolean("fullscreen", value); }
 
-    public bool IsDarkTheme() { lock (gate) return prefs.GetBoolean("darkTheme", true); }
+    /// <summary>侧栏背景选择：预设 id / 纯色 id / "image"；默认 E 雾灰→冰蓝渐变。</summary>
+    public string GetSidebarBackground() { lock (gate) return prefs.GetString("sidebarBackground", "gradient-e") ?? "gradient-e"; }
+    public void SetSidebarBackground(string? id) { lock (gate) prefs.PutString("sidebarBackground", string.IsNullOrWhiteSpace(id) ? "gradient-e" : id.Trim()); }
+
+    /// <summary>侧栏背景图片文件名（数据目录 backgrounds 子目录内）；空 = 未选图片。</summary>
+    public string GetSidebarBackgroundImage() { lock (gate) return (prefs.GetString("sidebarBackgroundImage", "") ?? "").Trim(); }
+    public void SetSidebarBackgroundImage(string? fileName) { lock (gate) prefs.PutString("sidebarBackgroundImage", (fileName ?? "").Trim()); }
+
+    public bool IsDarkTheme() { lock (gate) return prefs.GetBoolean("darkTheme", false); }
     public void SetDarkTheme(bool value) { lock (gate) prefs.PutBoolean("darkTheme", value); }
 
     public string GetDownloadDirectory() { lock (gate) return (prefs.GetString("downloadDir", "") ?? "").Trim(); }
@@ -250,38 +365,6 @@ public sealed class AccountsStore
 
     public long GetLastUpdateCheckAt() { lock (gate) return prefs.GetLong("lastUpdateCheckAt", 0); }
     public void SetLastUpdateCheckAt(long unixMs) { lock (gate) prefs.PutLong("lastUpdateCheckAt", unixMs); }
-
-    public bool IsAutoApproveEnabled() => GetAutoApproveLevel() > AutoApproveHelper.LevelOff;
-    public void SetAutoApproveEnabled(bool value) => SetAutoApproveLevel(value ? AutoApproveHelper.LevelForeground : AutoApproveHelper.LevelOff);
-
-    public int GetAutoApproveLevel()
-    {
-        lock (gate)
-        {
-            var stored = prefs.GetLong("autoApproveLevel", -1);
-            if (stored >= 0) return AutoApproveHelper.ClampLevel((int)stored);
-            return prefs.GetBoolean("autoApprove", false) ? AutoApproveHelper.LevelForeground : AutoApproveHelper.LevelOff;
-        }
-    }
-
-    public void SetAutoApproveLevel(int level)
-    {
-        lock (gate)
-        {
-            var clamped = AutoApproveHelper.ClampLevel(level);
-            prefs.PutLong("autoApproveLevel", clamped);
-            prefs.PutBoolean("autoApprove", clamped > AutoApproveHelper.LevelOff);
-        }
-    }
-
-    public bool IsTaskBoardEnabled() { lock (gate) return prefs.GetBoolean("taskBoardEnabled", false); }
-    public void SetTaskBoardEnabled(bool value) { lock (gate) prefs.PutBoolean("taskBoardEnabled", value); }
-
-    public bool IsSharedSpaceEnabled() { lock (gate) return prefs.GetBoolean("sharedSpaceEnabledV2", false); }
-    public void SetSharedSpaceEnabled(bool value) { lock (gate) prefs.PutBoolean("sharedSpaceEnabledV2", value); }
-
-    public bool IsSharedSpaceAutoArchive() { lock (gate) return prefs.GetBoolean("sharedSpaceAutoArchive", false); }
-    public void SetSharedSpaceAutoArchive(bool value) { lock (gate) prefs.PutBoolean("sharedSpaceAutoArchive", value); }
 
     public string GetLanguage() { lock (gate) return LanguageHelper.Normalize(prefs.GetString("language", LanguageHelper.System)); }
     public void SetLanguage(string? language) { lock (gate) prefs.PutString("language", LanguageHelper.Normalize(language)); }

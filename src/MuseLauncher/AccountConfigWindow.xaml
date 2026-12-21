@@ -1,21 +1,23 @@
 <Window x:Class="MuseLauncher.AccountConfigWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="账号配置" Width="480" SizeToContent="Height"
+        Title="账号配置" Width="520" SizeToContent="Height"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="#121419" WindowStyle="SingleBorderWindow">
+        Background="#F5F5F7" WindowStyle="SingleBorderWindow">
     <Window.Resources>
         <Style x:Key="SmallBtn" TargetType="Button">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Padding" Value="12,6"/>
-            <Setter Property="Background" Value="#22252C"/>
+            <Setter Property="Foreground" Value="#1D1D1F"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Background" Value="#E8E8ED"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="14"
-                                Padding="{TemplateBinding Padding}">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="14" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -31,86 +33,163 @@
             </Setter>
         </Style>
         <Style x:Key="FieldLabel" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
-            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Foreground" Value="#424245"/>
+            <Setter Property="FontSize" Value="12.5"/>
             <Setter Property="FontWeight" Value="Bold"/>
         </Style>
         <Style x:Key="FieldInput" TargetType="TextBox">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
-            <Setter Property="CaretBrush" Value="#E9EBEE"/>
-            <Setter Property="Background" Value="#0F1114"/>
-            <Setter Property="BorderBrush" Value="#23262D"/>
+            <Setter Property="Foreground" Value="#1D1D1F"/>
+            <Setter Property="CaretBrush" Value="#1D1D1F"/>
+            <Setter Property="Background" Value="#F5F5F7"/>
+            <Setter Property="BorderBrush" Value="#D2D2D7"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Padding" Value="12,10"/>
             <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="14">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="2"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#0066CC"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 开关样式 CheckBox -->
+        <Style x:Key="SwitchCheck" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <DockPanel LastChildFill="True">
+                            <Border x:Name="track" DockPanel.Dock="Right" Width="46" Height="26"
+                                    CornerRadius="13" Background="#D2D2D7" VerticalAlignment="Center">
+                                <Ellipse x:Name="thumb" Width="20" Height="20" Fill="White"
+                                         HorizontalAlignment="Left" Margin="3,0,0,0"
+                                         VerticalAlignment="Center"/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="track" Property="Background" Value="#30D158"/>
+                                <Setter TargetName="thumb" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="thumb" Property="Margin" Value="0,0,3,0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Window.Resources>
 
-    <StackPanel x:Name="RootPanel" Margin="18,16,18,16">
-        <!-- 头像 -->
-        <TextBlock x:Name="LblAvatar" Text="头像" Style="{StaticResource FieldLabel}"/>
-        <DockPanel Margin="0,8,0,0">
-            <Border DockPanel.Dock="Left" x:Name="TilePreview" Width="48" Height="48" CornerRadius="13"
-                    Background="#151C28" ClipToBounds="True">
-                <Grid>
-                    <Image x:Name="AvatarImagePreview" Stretch="UniformToFill" Visibility="Collapsed"/>
-                    <TextBlock x:Name="TileText" Text="m" FontFamily="Georgia" FontWeight="Bold" FontStyle="Italic"
-                               FontSize="20" Foreground="#2F7CF6" HorizontalAlignment="Center"
-                               VerticalAlignment="Center" Margin="0,0,0,4"/>
-                </Grid>
-            </Border>
-            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal">
-                    <TextBox x:Name="AvatarInput" Style="{StaticResource FieldInput}"
-                             TextChanged="OnAvatarChanged" Width="108" HorizontalAlignment="Left"/>
-                    <Button x:Name="UploadAvatarBtn" Content="选择图片" Style="{StaticResource SmallBtn}"
-                            Margin="8,0,0,0" Click="OnChooseAvatarClick"/>
-                    <Button x:Name="ClearAvatarBtn" Content="恢复默认" Style="{StaticResource SmallBtn}"
-                            Margin="6,0,0,0" Click="OnResetAvatarClick"/>
+    <Border x:Name="CardBorder" Background="White" CornerRadius="0" Padding="24,20,24,20">
+        <StackPanel x:Name="RootPanel">
+            <!-- 顶部预览：头像 + 名称/角色实时预览 + 更换头像 -->
+            <DockPanel>
+                <Border DockPanel.Dock="Left" x:Name="TilePreview" Width="64" Height="64" CornerRadius="16"
+                        Background="#E8E8ED" ClipToBounds="True">
+                    <Grid>
+                        <Image x:Name="AvatarImagePreview" Stretch="UniformToFill" Visibility="Collapsed"/>
+                        <TextBlock x:Name="TileText" Text="m" FontWeight="Bold"
+                                   FontSize="24" Foreground="#1D1D1F" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+                <Button x:Name="UploadAvatarBtn" DockPanel.Dock="Right" Content="更换头像"
+                        Style="{StaticResource SmallBtn}" VerticalAlignment="Center"
+                        Click="OnChooseAvatarClick"/>
+                <StackPanel Margin="16,0,12,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="PreviewName" Text="新账号" FontSize="19" FontWeight="Bold"
+                               Foreground="#1D1D1F" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="PreviewRole" Text="未设置角色" FontSize="12.5"
+                               Foreground="#6E6E73" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
-                <TextBlock x:Name="HintAvatar" Text="1-2 个字符/Emoji，或选择 PNG/JPG/BMP/GIF 图片"
-                           Foreground="#8A9099" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-        </DockPanel>
+            </DockPanel>
 
-        <!-- 名称 -->
-        <TextBlock x:Name="LblName" Text="名称" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
-        <TextBox x:Name="NameInput" Style="{StaticResource FieldInput}" MaxLength="16" Margin="0,8,0,0"/>
+            <!-- 头像文字 -->
+            <TextBlock x:Name="LblAvatar" Text="头像" Style="{StaticResource FieldLabel}" Margin="0,18,0,0"/>
+            <DockPanel Margin="0,8,0,0">
+                <Button x:Name="ClearAvatarBtn" DockPanel.Dock="Right" Content="恢复默认"
+                        Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnResetAvatarClick"/>
+                <TextBox x:Name="AvatarInput" Style="{StaticResource FieldInput}"
+                         TextChanged="OnAvatarChanged"/>
+            </DockPanel>
+            <TextBlock x:Name="HintAvatar" Text="1-2 个字符/Emoji，或选择 PNG/JPG/BMP/GIF 图片"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"/>
 
-        <!-- 代理 -->
-        <TextBlock x:Name="LblProxy" Text="代理" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
-        <TextBox x:Name="ProxyInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
-        <DockPanel Margin="0,8,0,0" LastChildFill="False">
-            <Button x:Name="DetectBtn" Content="探测" Style="{StaticResource SmallBtn}" Click="OnDetectClick"/>
-            <Button x:Name="TestBtn" Content="测活" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnTestClick"/>
-            <TextBlock x:Name="TestStatus" DockPanel.Dock="Right" Foreground="#8A9099" FontSize="11.5"
-                       VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="270" TextAlignment="Right"/>
-        </DockPanel>
+            <!-- 头像颜色：自动（按序机身色）或单独选色 -->
+            <TextBlock x:Name="LblColor" Text="头像颜色" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
+            <WrapPanel x:Name="ColorPanel" Margin="0,8,0,0"/>
 
-        <!-- 绕过控制仅约束浏览器的代理规则，不是系统级防直连 -->
-        <CheckBox x:Name="ForceProxyCheck" Content="取消浏览器本机地址的代理绕过（不是 VPN 防泄漏）"
-                  Foreground="#C3C8D0" FontSize="11.5" Margin="0,10,0,0"/>
+            <!-- 名称 -->
+            <TextBlock x:Name="LblName" Text="账号名称" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+            <TextBox x:Name="NameInput" Style="{StaticResource FieldInput}" MaxLength="16" Margin="0,8,0,0"
+                     TextChanged="OnPreviewChanged"/>
 
-        <TextBlock x:Name="HintProxy1" Text="支持 HTTP / HTTPS / SOCKS5 上游认证，由每账号本机桥接处理。保存后重建环境，账号目录保留。"
-                   Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
-        <TextBlock x:Name="HintProxy2" Text="示例：http://用户名:密码@host:端口；特殊字符请百分号编码。HTTPS 上游验证证书；SOCKS5 由桥接完成真实认证。"
-                   Foreground="#6F7680" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+            <!-- 角色 / 分组 -->
+            <TextBlock x:Name="LblRole" Text="角色 / 分组" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+            <TextBox x:Name="RoleInput" Style="{StaticResource FieldInput}" MaxLength="16" Margin="0,8,0,0"
+                     TextChanged="OnPreviewChanged"/>
+            <TextBlock x:Name="HintRole" Text="如：主力、实验、视频（显示在账号列表，可搜索）"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,5,0,0"/>
 
-        <!-- 标签 -->
-        <TextBlock x:Name="LblTags" Text="标签" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
-        <TextBox x:Name="TagsInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
-        <TextBlock x:Name="HintTags" Text="用逗号分隔，如：电商, 主力, 测试（用于侧栏搜索过滤，每个最多 8 个字符）"
-                   Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            <!-- 登录邮箱：可空，留空登录后自动获取 -->
+            <TextBlock x:Name="LblEmail" Text="登录邮箱" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+            <DockPanel Margin="0,8,0,0">
+                <Button x:Name="ResetEmailBtn" DockPanel.Dock="Right" Content="恢复自动读取"
+                        Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnResetEmailClick"/>
+                <TextBox x:Name="EmailInput" Style="{StaticResource FieldInput}" MaxLength="320"/>
+            </DockPanel>
+            <TextBlock x:Name="HintEmail" Text="显示在账号列表；手动填写后自动识别不再覆盖，点「恢复自动读取」后下次进入账号自动识别"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"/>
 
-        <!-- 操作 -->
-        <DockPanel Margin="0,18,0,0" LastChildFill="False">
-            <Button x:Name="ShortcutBtn" Content="创建桌面快捷方式" Style="{StaticResource SmallBtn}"
-                    Click="OnCreateShortcutClick" ToolTip="在桌面生成该账号独立图标，双击直达并全屏"/>
-            <Button x:Name="SaveBtn" DockPanel.Dock="Right" Content="保存" Style="{StaticResource SmallBtn}"
-                    Margin="8,0,0,0" Background="#3D7FFF" Foreground="White" FontWeight="Bold" Click="OnSaveClick"/>
-            <Button x:Name="CancelBtn" DockPanel.Dock="Right" Content="取消" Style="{StaticResource SmallBtn}"
-                    Click="OnCancelClick"/>
-        </DockPanel>
-    </StackPanel>
+            <!-- 标签 -->
+            <TextBlock x:Name="LblTags" Text="标签" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+            <TextBox x:Name="TagsInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
+            <TextBlock x:Name="HintTags" Text="用逗号分隔，如：电商, 主力, 测试（用于侧栏搜索过滤，每个最多 8 个字符）"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"/>
+
+            <!-- 代理 -->
+            <TextBlock x:Name="LblProxy" Text="代理" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+            <TextBox x:Name="ProxyInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
+            <DockPanel Margin="0,8,0,0" LastChildFill="False">
+                <Button x:Name="DetectBtn" Content="探测" Style="{StaticResource SmallBtn}" Click="OnDetectClick"/>
+                <Button x:Name="TestBtn" Content="测活" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnTestClick"/>
+                <TextBlock x:Name="TestStatus" DockPanel.Dock="Right" Foreground="#6E6E73" FontSize="11.5"
+                           VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="270" TextAlignment="Right"/>
+            </DockPanel>
+
+            <!-- 绕过控制仅约束浏览器的代理规则，不是系统级防直连 -->
+            <CheckBox x:Name="ForceProxyCheck" Style="{StaticResource SwitchCheck}"
+                      Content="取消浏览器本机地址的代理绕过（不是 VPN 防泄漏）"
+                      Foreground="#1D1D1F" FontSize="12.5" Margin="0,14,0,0"/>
+
+            <TextBlock x:Name="HintProxy1" Text="支持 HTTP / HTTPS / SOCKS5 上游认证，由每账号本机桥接处理。保存后重建环境，账号目录保留。"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="HintProxy2" Text="示例：http://用户名:密码@host:端口；特殊字符请百分号编码。HTTPS 上游验证证书；SOCKS5 由桥接完成真实认证。"
+                       Foreground="#6E6E73" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+
+            <!-- 操作 -->
+            <DockPanel Margin="0,20,0,0" LastChildFill="False">
+                <Button x:Name="ShortcutBtn" Content="创建桌面快捷方式" Style="{StaticResource SmallBtn}"
+                        Click="OnCreateShortcutClick" ToolTip="在桌面生成该账号独立图标，双击直达并全屏"/>
+                <Button x:Name="SaveBtn" DockPanel.Dock="Right" Content="保存" Style="{StaticResource SmallBtn}"
+                        Margin="8,0,0,0" Padding="28,10" Background="#0066CC" Foreground="White"
+                        FontWeight="Bold" Click="OnSaveClick"/>
+                <Button x:Name="CancelBtn" DockPanel.Dock="Right" Content="取消" Style="{StaticResource SmallBtn}"
+                        Padding="22,10" Background="Transparent" BorderBrush="#D2D2D7" BorderThickness="1"
+                        Click="OnCancelClick"/>
+            </DockPanel>
+        </StackPanel>
+    </Border>
 </Window>

@@ -8,15 +8,6 @@ using MuseLauncher.Core;
 
 namespace MuseLauncher;
 
-public enum SharedFeedMode
-{
-    DirectInjected = 0,
-    ArmedChooserIntercept = 1,
-    Failed = 2,
-}
-
-public sealed record SharedFeedResult(SharedFeedMode Mode, string? ErrorMessage = null);
-
 /// <summary>每账号独立的浏览器和本机代理桥接。初始化不导航，由调用方注册事件后开始加载。</summary>
 public sealed class AccountWebHost : IAsyncDisposable
 {
@@ -36,17 +27,8 @@ public sealed class AccountWebHost : IAsyncDisposable
     private bool disposing;
     private bool failureReported;
     private bool isDarkTheme = true;
-    private int autoApproveLevel;
-    private bool taskBoardEnabled;
-    private int syncedAutoApproveLevel = -1;
-    private bool? syncedTaskBoardEnabled;
     private bool? syncedThemeCookieDark;
     private int activeDownloads;
-    private string? activePoolId;
-    private string? activePoolName;
-    private string[]? pendingSharedFeedFiles;
-    private CancellationTokenSource? pendingSharedFeedCts;
-    private CoreWebView2DevToolsProtocolEventReceiver? fileChooserReceiver;
 
     public long AccountId { get; }
     public WebView2 Control { get; }
@@ -75,10 +57,9 @@ public sealed class AccountWebHost : IAsyncDisposable
     public event Action<AccountWebHost, bool, string?>? NavigationCompleted;
     public event Action<AccountWebHost>? RendererFailed;
     public event Action<AccountWebHost, string>? CurrentUrlChanged;
-    public event Action<AccountWebHost, string>? TaskEventReceived;
-    public event Action<AccountWebHost, string>? PoolEventReceived;
     public event Action<AccountWebHost, string>? DownloadCompleted;
-    public event Action<AccountWebHost, bool, string?>? SharedFeedCompleted;
+    /// <summary>弹窗（Meta 账号中心/muse.ai）扫描到的邮箱/头像候选原始 JSON，供回填当前账号。</summary>
+    public event Action<AccountWebHost, string, string>? ProfileCandidatesFound;
 
     internal AccountWebHost(long accountId, string profileDirectory, WebView2 control)
     {
@@ -103,9 +84,7 @@ public sealed class AccountWebHost : IAsyncDisposable
         Action<WebView2> attachControl,
         CancellationToken cancellationToken = default,
         bool isDarkTheme = true,
-        string? downloadDirectory = null,
-        int autoApproveLevel = 0,
-        bool taskBoardEnabled = false)
+        string? downloadDirectory = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var proxy = ProxyConfiguration.Parse(configuration.Proxy);
@@ -131,8 +110,6 @@ public sealed class AccountWebHost : IAsyncDisposable
         var host = new AccountWebHost(accountId, profile, control)
         {
             isDarkTheme = isDarkTheme,
-            autoApproveLevel = AutoApproveHelper.ClampLevel(autoApproveLevel),
-            taskBoardEnabled = taskBoardEnabled,
         };
         try
         {
@@ -159,12 +136,6 @@ public sealed class AccountWebHost : IAsyncDisposable
             await control.EnsureCoreWebView2Async(host.environment);
             host.browserProcessId = (int)control.CoreWebView2.BrowserProcessId;
             cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                await control.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                    MergedPoolBridgeHelper.BuildEarlyNetworkSpyScript());
-            }
-            catch { }
             host.AttachEvents();
             host.ApplyDownloadDirectory(downloadDirectory);
             await host.ApplyThemeAsync(isDarkTheme, syncDom: false);
@@ -182,32 +153,82 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    private void OnBasicAuthenticationRequested(CoreWebView2BasicAuthenticationRequestedEventArgs e)
+    {
+        if (disposing || proxyBridge == null) return;
+        // 只给本机桥接完整 origin 的固定 realm 提供随机本地凭证，绝不向 WebView2 提交上游密码。
+        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var challenge)
+            || challenge.Scheme != proxyBridge.Address.Scheme
+            || !string.Equals(challenge.Host, proxyBridge.Address.Host, StringComparison.OrdinalIgnoreCase)
+            || challenge.Port != proxyBridge.Address.Port
+            || !string.Equals(e.Challenge.Trim(),
+                "Basic realm=\"" + LoopbackProxyBridge.AuthenticationRealm + "\"", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        e.Response.UserName = proxyBridge.Username;
+        e.Response.Password = proxyBridge.Password;
+    }
+
+    /// <summary>
+    /// 新窗口请求：连接器 / OAuth 授权弹窗必须返回一个真实的新窗口，
+    /// 否则网页 window.open 拿到 null，muse.ai 提示「无法打开」且授权回调断裂
+    /// （旧实现把授权页导航进主窗口或扔给外部浏览器，正是此 bug）。
+    /// 弹窗与账号共用同一 WebView2 环境，Cookie / 代理一致，授权完自动关窗。
+    /// 普通外部链接仍用系统默认浏览器打开，避免离开对话回不来。
+    /// </summary>
+    private async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+        // 连接器授权常见写法是先 window.open('about:blank') 占位、拿到窗口句柄后
+        // 再把 location 设到授权地址。about:blank 必须同样返回真实弹窗，
+        // 否则网页拿到 null 直接报「无法打开连接页面」。
+        var isBlank = string.IsNullOrWhiteSpace(e.Uri)
+            || e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+        Log.I("MuseWebview", $"new window requested id={AccountId} host={(isBlank ? "about:blank" : MuseUrlHelper.DisplayHost(e.Uri))} userInitiated={e.IsUserInitiated}");
+        if (disposing) return;
+        if (!isBlank && !IsWebUri(e.Uri)) return;
+        if (!isBlank && !MuseUrlHelper.IsPopupAuthUrl(e.Uri))
+        {
+            App.TryOpenUrl(e.Uri);
+            return;
+        }
+        if (environment == null) return;
+
+        var deferral = e.GetDeferral();
+        PopupAuthWindow? popup = null;
+        try
+        {
+            popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested,
+                (emailRaw, avatarRaw) =>
+                {
+                    if (!disposing) ProfileCandidatesFound?.Invoke(this, emailRaw, avatarRaw);
+                });
+            var owner = Window.GetWindow(Control);
+            if (owner != null) popup.Owner = owner;
+            // 先显示窗口再初始化 WebView2：未进入可视树的控件
+            // EnsureCoreWebView2Async 可能不完成，弹窗就永远出不来。
+            popup.Show();
+            e.NewWindow = await popup.InitializeAsync();
+            Log.I("MuseWebview", $"auth popup opened id={AccountId} host={(isBlank ? "about:blank" : MuseUrlHelper.DisplayHost(e.Uri))}");
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseWebview", $"auth popup failed id={AccountId} {ex.GetType().Name}: {ex.Message}");
+            try { popup?.Close(); } catch { }
+            if (!isBlank)
+                App.TryOpenUrl(e.Uri);
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
     private void AttachEvents()
     {
         var core = Core;
-        core.BasicAuthenticationRequested += (_, e) =>
-        {
-            if (disposing || proxyBridge == null) return;
-            // 只给本机桥接完整 origin 的固定 realm 提供随机本地凭证，绝不向 WebView2 提交上游密码。
-            if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var challenge)
-                || challenge.Scheme != proxyBridge.Address.Scheme
-                || !string.Equals(challenge.Host, proxyBridge.Address.Host, StringComparison.OrdinalIgnoreCase)
-                || challenge.Port != proxyBridge.Address.Port
-                || !string.Equals(e.Challenge.Trim(),
-                    "Basic realm=\"" + LoopbackProxyBridge.AuthenticationRealm + "\"", StringComparison.OrdinalIgnoreCase))
-                return;
-
-            e.Response.UserName = proxyBridge.Username;
-            e.Response.Password = proxyBridge.Password;
-        };
-        core.NewWindowRequested += (_, e) =>
-        {
-            e.Handled = true;
-            if (disposing || !IsWebUri(e.Uri)) return;
-            // Muse 与第三方登录页在应用内打开；普通外部链接用系统默认浏览器打开，避免离开对话回不来
-            if (MuseUrlHelper.IsInAppAuthHost(e.Uri)) core.Navigate(e.Uri);
-            else App.TryOpenUrl(e.Uri);
-        };
+        core.BasicAuthenticationRequested += (_, e) => OnBasicAuthenticationRequested(e);
+        core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationStarting += (_, e) =>
         {
             if (disposing) { e.Cancel = true; return; }
@@ -252,39 +273,20 @@ public sealed class AccountWebHost : IAsyncDisposable
             }
             if (success && MuseUrlHelper.IsMusePage(url))
             {
-                syncedAutoApproveLevel = -1;
-                syncedTaskBoardEnabled = null;
                 _ = syncedThemeCookieDark == isDarkTheme
                     ? SyncThemeDomOnlyAsync(isDarkTheme)
                     : ApplyThemeAsync(isDarkTheme, syncDom: true);
-                if (autoApproveLevel > AutoApproveHelper.LevelOff) _ = ApplyAutoApproveLevelAsync(autoApproveLevel);
-                if (taskBoardEnabled) _ = ApplyTaskBoardAsync(true);
-                if (!string.IsNullOrEmpty(activePoolId)) _ = ApplyPoolBridgeAsync(activePoolId, activePoolName);
             }
             NavigationCompleted?.Invoke(this, success, ErrorMessage);
-        };
-        core.WebMessageReceived += (_, e) =>
-        {
-            if (disposing) return;
-            if (!MuseUrlHelper.IsMusePage(e.Source)) return;
-            string raw;
-            try { raw = e.TryGetWebMessageAsString(); }
-            catch { raw = e.WebMessageAsJson; }
-            if (string.IsNullOrWhiteSpace(raw)) return;
-            if (raw.Contains("__musePool", StringComparison.Ordinal))
-            {
-                PoolEventReceived?.Invoke(this, raw);
-                return;
-            }
-            if (taskBoardEnabled)
-                TaskEventReceived?.Invoke(this, raw);
         };
         core.PermissionRequested += (_, e) =>
         {
             if (disposing) return;
-            if (e.PermissionKind is CoreWebView2PermissionKind.Microphone
+            // 注意括号：无括号时 && 只约束最后一个 or 分支，
+            // 麦克风/摄像头会对任意来源自动放行。
+            if ((e.PermissionKind is CoreWebView2PermissionKind.Microphone
                 or CoreWebView2PermissionKind.Camera
-                or CoreWebView2PermissionKind.ClipboardRead
+                or CoreWebView2PermissionKind.ClipboardRead)
                 && MuseUrlHelper.IsTrustedWebPermissionOrigin(e.Uri))
             {
                 e.State = CoreWebView2PermissionState.Allow;
@@ -454,53 +456,6 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
-    public async Task ApplyAutoApproveLevelAsync(int level)
-    {
-        autoApproveLevel = AutoApproveHelper.ClampLevel(level);
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (autoApproveLevel >= AutoApproveHelper.LevelMultiAccount && IsSuspended)
-            ResumeIfSuspended();
-        if (IsSuspended) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        if (syncedAutoApproveLevel == autoApproveLevel) return;
-        if (syncedAutoApproveLevel == -1 && autoApproveLevel == AutoApproveHelper.LevelOff)
-        {
-            syncedAutoApproveLevel = AutoApproveHelper.LevelOff;
-            return;
-        }
-        try
-        {
-            await Control.CoreWebView2.ExecuteScriptAsync(AutoApproveHelper.BuildSyncScript(autoApproveLevel));
-            syncedAutoApproveLevel = autoApproveLevel;
-        }
-        catch (Exception ex)
-        {
-            Log.I("MuseAutoApprove", $"sync failed id={AccountId} type={ex.GetType().Name}");
-        }
-    }
-
-    public async Task ApplyTaskBoardAsync(bool enabled)
-    {
-        taskBoardEnabled = enabled;
-        if (disposing || IsSuspended || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        if (syncedTaskBoardEnabled == enabled) return;
-        if (syncedTaskBoardEnabled == null && !enabled)
-        {
-            syncedTaskBoardEnabled = false;
-            return;
-        }
-        try
-        {
-            await Control.CoreWebView2.ExecuteScriptAsync(TaskProbeHelper.BuildSyncScript(enabled));
-            syncedTaskBoardEnabled = enabled;
-        }
-        catch (Exception ex)
-        {
-            Log.I("MuseTaskBoard", $"sync failed id={AccountId} type={ex.GetType().Name}");
-        }
-    }
-
     public async Task<bool> TrySuspendAsync()
     {
         if (disposing || IsSuspended || IsBusyInBackground || Control.CoreWebView2 == null) return false;
@@ -555,409 +510,6 @@ public sealed class AccountWebHost : IAsyncDisposable
     {
         ResumeIfSuspended();
         Core.GoBack();
-    }
-
-    /// <summary>
-    /// 将本地共享区文件直接投喂给当前账号的 Muse 页面：
-    /// 1) 优先通过 WebView2 CDP 查找已挂载的 input[type=file] 并用 DOM.setFileInputFiles 无弹窗直塞；
-    /// 2) 若页面尚未挂载文件输入框（如 React 懒挂载），则启用一次性 Page.setInterceptFileChooserDialog 拦截，
-    ///    在用户点一下页面「+」附件按钮的瞬间自动填入并立即关闭拦截（45 秒超时自动复位），绝不劫持日常上传。
-    /// </summary>
-    public async Task<SharedFeedResult> FeedFilesAsync(IReadOnlyList<string> filePaths)
-    {
-        if (disposing || Control.CoreWebView2 == null)
-            return new SharedFeedResult(SharedFeedMode.Failed, "浏览器尚未就绪");
-        if (filePaths == null || filePaths.Count == 0)
-            return new SharedFeedResult(SharedFeedMode.Failed, "没有可投喂的文件");
-
-        var fullPaths = filePaths
-            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (fullPaths.Length == 0)
-            return new SharedFeedResult(SharedFeedMode.Failed, "共享区源文件不存在");
-
-        ResumeIfSuspended();
-        await CancelPendingSharedFeedAsync();
-
-        var core = Control.CoreWebView2;
-        try
-        {
-            // 等待 SPA 水合完成（避免 SSR 初始 <input type=file> 尚未绑定 React onChange 时触发直塞失效）
-            for (var wait = 0; wait < 10; wait++)
-            {
-                var hydrated = await core.ExecuteScriptAsync(
-                    "(function(){var a=document.querySelectorAll('input[type=\"file\"]');if(!a.length)return '0';var f=a[a.length-1];return Object.keys(f).some(function(k){return k.indexOf('__reactProps')===0||k.indexOf('__reactFiber')===0;})?'1':'0';})()");
-                if (hydrated != null && hydrated.Contains('1')) break;
-                await Task.Delay(250);
-            }
-            await core.CallDevToolsProtocolMethodAsync("DOM.enable", "{}");
-            var docJson = await core.CallDevToolsProtocolMethodAsync("DOM.getDocument", "{\"depth\":1,\"pierce\":true}");
-            long rootNodeId = 0;
-            using (var doc = JsonDocument.Parse(docJson))
-            {
-                if (doc.RootElement.TryGetProperty("root", out var rootEl)
-                    && rootEl.TryGetProperty("nodeId", out var nidEl)
-                    && nidEl.TryGetInt64(out var parsedRoot))
-                {
-                    rootNodeId = parsedRoot;
-                }
-            }
-
-            if (rootNodeId > 0)
-            {
-                var queryJson = await core.CallDevToolsProtocolMethodAsync("DOM.querySelectorAll",
-                    JsonSerializer.Serialize(new { nodeId = rootNodeId, selector = "input[type=file]" }));
-                var nodeIds = new List<long>();
-                using (var qDoc = JsonDocument.Parse(queryJson))
-                {
-                    if (qDoc.RootElement.TryGetProperty("nodeIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var el in arr.EnumerateArray())
-                        {
-                            if (el.TryGetInt64(out var id) && id > 0) nodeIds.Add(id);
-                        }
-                    }
-                }
-
-                // 优先取最后一个 file input（SPA 聊天页的当前输入区通常在 DOM 靠后位置）
-                for (var i = nodeIds.Count - 1; i >= 0; i--)
-                {
-                    try
-                    {
-                        var setPayload = JsonSerializer.Serialize(new { nodeId = nodeIds[i], files = fullPaths });
-                        await core.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles", setPayload);
-                        Log.I("MuseSharedSpace", $"cdp direct feed ok id={AccountId} files={fullPaths.Length}");
-                        return new SharedFeedResult(SharedFeedMode.DirectInjected);
-                    }
-                    catch
-                    {
-                        // 尝试下一个候选 input[type=file]
-                    }
-                }
-            }
-
-            // 兜底：一次性文件选择器拦截（用户点页面「+」号即刻直填并自动关闭拦截）
-            await core.CallDevToolsProtocolMethodAsync("Page.enable", "{}");
-            EnsureFileChooserReceiverAttached(core);
-            pendingSharedFeedFiles = fullPaths;
-            var cts = new CancellationTokenSource();
-            pendingSharedFeedCts = cts;
-            await core.CallDevToolsProtocolMethodAsync("Page.setInterceptFileChooserDialog", "{\"enabled\":true}");
-            _ = AutoExpirePendingSharedFeedAsync(cts.Token);
-            Log.I("MuseSharedSpace", $"cdp chooser intercept armed id={AccountId} files={fullPaths.Length}");
-            return new SharedFeedResult(SharedFeedMode.ArmedChooserIntercept);
-        }
-        catch (Exception ex)
-        {
-            await CancelPendingSharedFeedAsync();
-            Log.I("MuseSharedSpace", $"cdp feed failed id={AccountId} type={ex.GetType().Name}");
-            return new SharedFeedResult(SharedFeedMode.Failed, ex.Message);
-        }
-    }
-
-    public async Task CancelPendingSharedFeedAsync()
-    {
-        var cts = Interlocked.Exchange(ref pendingSharedFeedCts, null);
-        if (cts != null)
-        {
-            try { cts.Cancel(); } catch { }
-            cts.Dispose();
-        }
-        var hadPending = Interlocked.Exchange(ref pendingSharedFeedFiles, null) != null;
-        if (!hadPending || disposing || Control.CoreWebView2 == null) return;
-        try
-        {
-            await Control.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.setInterceptFileChooserDialog", "{\"enabled\":false}");
-        }
-        catch { }
-    }
-
-    private void EnsureFileChooserReceiverAttached(CoreWebView2 core)
-    {
-        if (fileChooserReceiver != null) return;
-        fileChooserReceiver = core.GetDevToolsProtocolEventReceiver("Page.fileChooserOpened");
-        fileChooserReceiver.DevToolsProtocolEventReceived += OnDevToolsFileChooserOpened;
-    }
-
-    private async void OnDevToolsFileChooserOpened(object? sender, CoreWebView2DevToolsProtocolEventReceivedEventArgs e)
-    {
-        var files = Interlocked.Exchange(ref pendingSharedFeedFiles, null);
-        var cts = Interlocked.Exchange(ref pendingSharedFeedCts, null);
-        if (cts != null)
-        {
-            try { cts.Cancel(); } catch { }
-            cts.Dispose();
-        }
-        if (disposing || Control.CoreWebView2 == null) return;
-        var core = Control.CoreWebView2;
-        try
-        {
-            await core.CallDevToolsProtocolMethodAsync("Page.setInterceptFileChooserDialog", "{\"enabled\":false}");
-        }
-        catch { }
-
-        if (files == null || files.Length == 0) return;
-
-        try
-        {
-            long backendNodeId = 0;
-            using (var doc = JsonDocument.Parse(e.ParameterObjectAsJson))
-            {
-                if (doc.RootElement.TryGetProperty("backendNodeId", out var bEl) && bEl.TryGetInt64(out var parsed))
-                    backendNodeId = parsed;
-            }
-            if (backendNodeId <= 0)
-            {
-                SharedFeedCompleted?.Invoke(this, false, "未能定位页面上传控件");
-                return;
-            }
-            var payload = JsonSerializer.Serialize(new { backendNodeId, files });
-            await core.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles", payload);
-            Log.I("MuseSharedSpace", $"cdp intercepted feed ok id={AccountId} files={files.Length}");
-            SharedFeedCompleted?.Invoke(this, true, null);
-        }
-        catch (Exception ex)
-        {
-            Log.I("MuseSharedSpace", $"cdp intercepted feed failed id={AccountId} type={ex.GetType().Name}");
-            SharedFeedCompleted?.Invoke(this, false, ex.Message);
-        }
-    }
-
-    private async Task AutoExpirePendingSharedFeedAsync(CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(45), token);
-            if (!disposing)
-                await Control.Dispatcher.InvokeAsync(async () => await CancelPendingSharedFeedAsync()).Task.Unwrap();
-        }
-        catch (OperationCanceledException) { }
-        catch { }
-    }
-
-    /// <summary>
-    /// 将工作流提示词/调度信封填入当前 Muse 页面的聊天输入框（React 兼容）；autoSend=true 时自动触发发送按钮。
-    /// </summary>
-    public async Task<bool> InjectPromptTextAsync(string promptText, bool autoSend = false)
-    {
-        if (disposing || Control.CoreWebView2 == null || string.IsNullOrWhiteSpace(promptText))
-            return false;
-        ResumeIfSuspended();
-        var serializedText = JsonSerializer.Serialize(promptText);
-        var autoSendLiteral = autoSend ? "true" : "false";
-        var script = $$"""
-            (function(){
-              var text = {{serializedText}};
-              var autoSend = {{autoSendLiteral}};
-              function isVisible(el){
-                if(!el || !el.isConnected) return false;
-                var r = el.getBoundingClientRect();
-                return r && r.width > 10 && r.height > 10;
-              }
-              var boxes = Array.prototype.slice.call(document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"]'));
-              var target = null;
-              for(var i = boxes.length - 1; i >= 0; i--){
-                if(isVisible(boxes[i])){ target = boxes[i]; break; }
-              }
-              if(!target) return '0';
-              target.focus();
-              if(target.tagName === 'TEXTAREA' || target.tagName === 'INPUT'){
-                var proto = target.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-                if(desc && desc.set) desc.set.call(target, text);
-                else target.value = text;
-                target.dispatchEvent(new Event('input', { bubbles: true }));
-                target.dispatchEvent(new Event('change', { bubbles: true }));
-              } else {
-                try {
-                  document.execCommand('selectAll', false, null);
-                  if(!document.execCommand('insertText', false, text)){
-                    target.textContent = text;
-                  }
-                } catch(e) {
-                  target.textContent = text;
-                }
-                target.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-              }
-              if(autoSend){
-                function trySend(attempt){
-                  var btns = document.querySelectorAll('button, [role="button"], input[type="submit"]');
-                  var candidate = null;
-                  for(var j = btns.length - 1; j >= 0; j--){
-                    var b = btns[j];
-                    if(!isVisible(b)) continue;
-                    var aria = (b.getAttribute('aria-label') || '').trim();
-                    var sig = [aria, b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent].join(' ').trim();
-                    if(/(语音|附加|返回|voice|attach|back|upload|mic)/i.test(sig)) continue;
-                    if(/^(发送|提交|send|submit)$/i.test(aria) || /(发送消息|发送提示|\bsend\b|arrow-up|paper-plane)/i.test(sig)){ candidate = b; break; }
-                  }
-                  if(candidate && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true'){
-                    candidate.click();
-                    return;
-                  }
-                  if(attempt < 16){
-                    setTimeout(function(){ trySend(attempt + 1); }, 350);
-                  } else {
-                    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-                  }
-                }
-                setTimeout(function(){ trySend(0); }, 350);
-              }
-              return '1';
-            })();
-            """;
-        try
-        {
-            var res = await Control.CoreWebView2.ExecuteScriptAsync(script);
-            return res != null && res.Contains('1');
-        }
-        catch (Exception ex)
-        {
-            Log.I("MuseWorkflow", $"inject prompt failed id={AccountId} type={ex.GetType().Name}");
-            return false;
-        }
-    }
-
-    /// <summary>从当前 Muse 页面提取最新代码块或助手回复文本（用于一键解析 DAG / L1 收卷 / Critic 裁决）。</summary>
-    public async Task<string> ExtractLatestAssistantTextAsync()
-    {
-        if (disposing || Control.CoreWebView2 == null) return "";
-        ResumeIfSuspended();
-        const string script = """
-            (function(){
-              var root = document.querySelector('main') || document.body;
-              if(!root) return '';
-              var codes = root.querySelectorAll('pre code, pre');
-              for(var i = codes.length - 1; i >= 0; i--){
-                var t = (codes[i].textContent || '').trim();
-                if(t.length >= 2 && t.indexOf('{') !== -1 && t.indexOf('}') !== -1){
-                  return t;
-                }
-              }
-              var msgs = root.querySelectorAll('[data-message-author-role="assistant"], article, [class*="assistant"], [class*="message"]');
-              for(var j = msgs.length - 1; j >= 0; j--){
-                var mt = (msgs[j].textContent || '').trim();
-                if(mt.length >= 2 && mt.indexOf('{') !== -1 && mt.indexOf('}') !== -1){
-                  return mt;
-                }
-              }
-              return '';
-            })();
-            """;
-        try
-        {
-            var raw = await Control.CoreWebView2.ExecuteScriptAsync(script);
-            if (string.IsNullOrWhiteSpace(raw) || raw == "null") return "";
-            return JsonSerializer.Deserialize<string>(raw) ?? "";
-        }
-        catch
-        {
-            return "";
-        }
-    }
-
-    public async Task ApplyPoolBridgeAsync(string? poolId, string? poolName)
-    {
-        activePoolId = poolId;
-        activePoolName = poolName;
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        try
-        {
-            var script = string.IsNullOrEmpty(poolId)
-                ? MergedPoolBridgeHelper.BuildStopScript()
-                : MergedPoolBridgeHelper.BuildStartBridgeScript(poolId, poolName ?? "", AccountId);
-            await Control.CoreWebView2.ExecuteScriptAsync(script);
-        }
-        catch (Exception ex)
-        {
-            Log.I("MusePool", $"apply bridge failed id={AccountId} type={ex.GetType().Name}");
-        }
-    }
-
-    public async Task SetQuotaGuardAsync(string mode)
-    {
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        try
-        {
-            await Control.CoreWebView2.ExecuteScriptAsync(MergedPoolBridgeHelper.BuildSetQuotaGuardScript(mode));
-        }
-        catch { }
-    }
-
-    public async Task ProbeQuotaAsync(bool force = true)
-    {
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        try
-        {
-            await Control.CoreWebView2.ExecuteScriptAsync(MergedPoolBridgeHelper.BuildProbeQuotaScript(force));
-        }
-        catch { }
-    }
-
-    public async Task TriggerSendNowAsync()
-    {
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        try
-        {
-            await Control.CoreWebView2.ExecuteScriptAsync(MergedPoolBridgeHelper.BuildTriggerSendScript());
-        }
-        catch { }
-    }
-
-    public async Task InjectMergedHistoryAsync(
-        string poolName,
-        IReadOnlyList<MergedPoolThread> threads,
-        string? activeChatUrl,
-        bool chinese,
-        IReadOnlyDictionary<long, string>? accountNames = null,
-        IReadOnlySet<long>? activeMemberIds = null,
-        IReadOnlyDictionary<long, bool>? memberLoggedMap = null)
-    {
-        if (disposing || Control.CoreWebView2 == null) return;
-        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        try
-        {
-            var script = MergedPoolBridgeHelper.BuildInjectMergedHistoryScript(
-                poolName, threads, activeChatUrl, chinese, accountNames, activeMemberIds, memberLoggedMap);
-            await Control.CoreWebView2.ExecuteScriptAsync(script);
-        }
-        catch { }
-    }
-
-    public async Task TriggerExtractHandoffSnapshotAsync(string token, long maxVideoBytes = 250L * 1024L * 1024L, long maxImageBytes = 20L * 1024L * 1024L)
-    {
-        if (disposing || Control.CoreWebView2 == null) return;
-        ResumeIfSuspended();
-        try
-        {
-            var script = MergedPoolBridgeHelper.BuildExtractHandoffSnapshotScript(token, maxVideoBytes, maxImageBytes);
-            await Control.CoreWebView2.ExecuteScriptAsync(script);
-        }
-        catch (Exception ex)
-        {
-            Log.I("MusePool", $"extract handoff failed id={AccountId} type={ex.GetType().Name}");
-        }
-    }
-
-    public async Task InjectStitchedHistoryAsync(string stitchedInnerHtml, bool isDark)
-    {
-        if (disposing || Control.CoreWebView2 == null || string.IsNullOrWhiteSpace(stitchedInnerHtml)) return;
-        ResumeIfSuspended();
-        try
-        {
-            var script = MergedPoolBridgeHelper.BuildStitchHistoryScript(stitchedInnerHtml, isDark);
-            await Control.CoreWebView2.ExecuteScriptAsync(script);
-        }
-        catch (Exception ex)
-        {
-            Log.I("MusePool", $"stitch history failed id={AccountId} type={ex.GetType().Name}");
-        }
     }
 
     /// <summary>导出整个 profile 中尚有效的 muse.ai Cookie；不导航，也不记录 Cookie 内容。</summary>
@@ -1107,6 +659,118 @@ public sealed class AccountWebHost : IAsyncDisposable
             || value.EndsWith(".muse.ai", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// 只读扫描页面文本与 local/sessionStorage 中的邮箱候选（去重、限量），
+    /// 返回 JSON 数组字符串；合理性过滤在调用方 EmailHelper 完成，不外传。
+    /// </summary>
+    public Task<string> EvalEmailCandidatesAsync() => Core.ExecuteScriptAsync(EmailHelper.ScanScript);
+
+    /// <summary>只读扫描页面 img 的头像候选（启发式打分），返回 JSON 数组字符串。</summary>
+    public Task<string> EvalAvatarCandidatesAsync() => Core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+
+    /// <summary>
+    /// 在页面上下文 fetch 头像图片（带会话、限大小/类型，失败退 canvas），
+    /// 返回 JSON 字符串 {t,b}；失败静默返回空串。日志不记 URL。
+    /// </summary>
+    public async Task<string> FetchAvatarImageAsync(string url)
+    {
+        if (!AvatarHelper.IsAcceptableUrl(url)) return "";
+        return await EvalAsyncExpressionAsync(AvatarHelper.BuildFetchScript(url));
+    }
+
+    /// <summary>CDP Runtime.evaluate awaitPromise 执行异步表达式，取字符串返回值；失败返回空串。</summary>
+    private async Task<string> EvalAsyncExpressionAsync(string expression)
+    {
+        try
+        {
+            var parameters = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["expression"] = expression,
+                ["awaitPromise"] = true,
+                ["returnByValue"] = true,
+            });
+            var raw = await Core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", parameters);
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("result", out var result)
+                && result.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.String)
+                return value.GetString() ?? "";
+        }
+        catch { }
+        return "";
+    }
+
+    /// <summary>
+    /// 同会话 fetch Meta 账号中心页面并提取邮箱候选。跨域（muse.ai → accountscenter）
+    /// 受 CORS 限制，大概率读不到响应体；失败静默返回 "[]"，由隐藏页路径兜底。
+    /// 用 CDP Runtime.evaluate 的 awaitPromise 等待异步结果。
+    /// </summary>
+    public async Task<string> FetchAccountsCenterEmailCandidatesAsync()
+    {
+        const string expression = """
+            (async function(){try{
+            var re=/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}/g;
+            var urls=['https://accountscenter.meta.com/','https://accountscenter.facebook.com/'];
+            for(var i=0;i<urls.length;i++){try{
+            var ctl=new AbortController();var timer=setTimeout(function(){ctl.abort();},6000);
+            var resp=await fetch(urls[i],{credentials:'include',signal:ctl.signal});
+            clearTimeout(timer);
+            if(!resp.ok)continue;
+            var text=(await resp.text()).slice(0,300000);
+            var m=text.match(re);
+            if(m&&m.length)return JSON.stringify(m.slice(0,20));
+            }catch(e){}}
+            return '[]';}catch(e){return '[]'}})()
+            """;
+        var value = await EvalAsyncExpressionAsync(expression);
+        return value.Length > 0 ? value : "[]";
+    }
+
+    /// <summary>
+    /// 隐藏 WebView（同环境、同 Cookie/代理，不显示、不点击设置）加载 Meta 账号中心
+    /// 页面并扫描登录邮箱与头像候选。仅在主页面识别不到且邮箱/头像为空时由调用方触发；
+    /// 超时/跳转登录页/失败静默返回 ("[]","[]")。头像图片字节随后由调用方在主页面上下文取回。
+    /// </summary>
+    public async Task<(string EmailRaw, string AvatarRaw)> EvalAccountsCenterProfileCandidatesAsync(
+        CancellationToken cancellationToken)
+    {
+        if (disposing || environment == null) return ("[]", "[]");
+        if (Control.Parent is not System.Windows.Controls.Panel parent) return ("[]", "[]");
+        var hidden = new WebView2
+        {
+            Visibility = Visibility.Collapsed,
+            Width = 1,
+            Height = 1,
+        };
+        parent.Children.Add(hidden);
+        try
+        {
+            await hidden.EnsureCoreWebView2Async(environment);
+            var core = hidden.CoreWebView2;
+            var loaded = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
+            core.Navigate("https://accountscenter.meta.com/");
+            var finished = await Task.WhenAny(loaded.Task,
+                Task.Delay(TimeSpan.FromSeconds(15), cancellationToken));
+            if (finished != loaded.Task || !loaded.Task.Result) return ("[]", "[]");
+            // 账号中心 SPA 渲染账号行需要时间。
+            await Task.Delay(2000, cancellationToken);
+            var url = core.Source ?? "";
+            if (!MuseUrlHelper.IsMetaAccountsCenterPage(url)
+                && !MuseUrlHelper.IsMetaPage(url)) return ("[]", "[]");
+            var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+            var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            return (emailRaw, avatarRaw);
+        }
+        catch { return ("[]", "[]"); }
+        finally
+        {
+            parent.Children.Remove(hidden);
+            try { hidden.Dispose(); } catch { }
+        }
+    }
+
     /// <summary>诊断只输出 localStorage 键和 cookie 名，不记录 cookie 值。</summary>
     public Task<string> EvalAuthStateAsync() => Core.ExecuteScriptAsync(
         "(function(){try{return JSON.stringify({storageKeys:Object.keys(localStorage),"
@@ -1127,18 +791,8 @@ public sealed class AccountWebHost : IAsyncDisposable
         NavigationCompleted = null;
         RendererFailed = null;
         CurrentUrlChanged = null;
-        TaskEventReceived = null;
-        PoolEventReceived = null;
         DownloadCompleted = null;
-        SharedFeedCompleted = null;
-        pendingSharedFeedFiles = null;
-        var cts = Interlocked.Exchange(ref pendingSharedFeedCts, null);
-        if (cts != null) { try { cts.Cancel(); } catch { } cts.Dispose(); }
-        if (fileChooserReceiver != null)
-        {
-            try { fileChooserReceiver.DevToolsProtocolEventReceived -= OnDevToolsFileChooserOpened; } catch { }
-            fileChooserReceiver = null;
-        }
+        ProfileCandidatesFound = null;
         if (browserProcessId != null)
             PendingProfileExits[profileDirectory] = browserExited.Task;
 

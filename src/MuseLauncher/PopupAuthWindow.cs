@@ -1,0 +1,123 @@
+using System.Windows;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using MuseLauncher.Core;
+
+namespace MuseLauncher;
+
+/// <summary>
+/// 连接器 / OAuth 授权弹窗。与账号主窗口共用同一 WebView2 环境（同一 profile、
+/// 同一代理），并作为 NewWindowRequested 的真实新窗口返回给网页，
+/// 这样 window.open 不再返回 null，window.opener / postMessage 回调链保持完整，
+/// 授权页调用 window.close() 时本窗口随之关闭。
+/// </summary>
+public sealed class PopupAuthWindow : Window
+{
+    private readonly WebView2 webView = new();
+    private readonly CoreWebView2Environment environment;
+    private readonly Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth;
+    private readonly Action<string, string>? onProfileCandidates;
+    private bool closed;
+
+    public PopupAuthWindow(
+        CoreWebView2Environment environment,
+        Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth = null,
+        Action<string, string>? onProfileCandidates = null)
+    {
+        this.environment = environment;
+        this.onBasicAuth = onBasicAuth;
+        this.onProfileCandidates = onProfileCandidates;
+        Title = "Muse";
+        Width = 1024;
+        Height = 768;
+        MinWidth = 480;
+        MinHeight = 420;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Content = webView;
+        Closed += (_, _) =>
+        {
+            closed = true;
+            try { webView.Dispose(); } catch { }
+        };
+    }
+
+    /// <summary>初始化弹窗的 CoreWebView2 并返回，供 NewWindowRequested 赋给 e.NewWindow。</summary>
+    public async Task<CoreWebView2> InitializeAsync()
+    {
+        await webView.EnsureCoreWebView2Async(environment);
+        var core = webView.CoreWebView2;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+        core.Settings.IsStatusBarEnabled = true;
+
+        if (onBasicAuth != null)
+            core.BasicAuthenticationRequested += (_, e) => onBasicAuth(e);
+
+        // 授权流程里再弹的窗口（例如第三方登录再跳转）在弹窗内导航，
+        // 不再吞掉请求，避免二次弹窗同样报「无法打开」。
+        core.NewWindowRequested += async (_, e) =>
+        {
+            e.Handled = true;
+            if (closed) return;
+            var isBlank = string.IsNullOrWhiteSpace(e.Uri)
+                || e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+            if (isBlank)
+            {
+                // 弹窗内再 window.open('about:blank') 占位：同样给真实子弹窗。
+                var deferral = e.GetDeferral();
+                try
+                {
+                    var child = new PopupAuthWindow(environment, onBasicAuth, onProfileCandidates) { Owner = this };
+                    child.Show();
+                    e.NewWindow = await child.InitializeAsync();
+                }
+                catch { }
+                finally { deferral.Complete(); }
+                return;
+            }
+            if (MuseUrlHelper.IsPopupAuthUrl(e.Uri) || MuseUrlHelper.IsMusePage(e.Uri))
+                core.Navigate(e.Uri);
+            else
+                App.TryOpenUrl(e.Uri);
+        };
+        core.NavigationStarting += (_, e) =>
+        {
+            if (closed || !MuseUrlHelper.IsAllowedNavigationUri(e.Uri))
+                e.Cancel = true;
+        };
+        core.WindowCloseRequested += (_, _) =>
+        {
+            if (!closed) Close();
+        };
+        // Meta 账号中心 / muse.ai 弹窗加载完成时扫描登录邮箱与头像并回填当前账号；
+        // 连接器等第三方授权页不扫，避免误认他人邮箱/头像。SPA 渲染可能较晚，扫两次。
+        core.NavigationCompleted += (_, e) =>
+        {
+            if (closed || !e.IsSuccess || onProfileCandidates == null) return;
+            var url = core.Source ?? "";
+            if (!MuseUrlHelper.IsMetaAccountsCenterPage(url) && !MuseUrlHelper.IsMusePage(url)) return;
+            _ = ScanProfileCandidatesAsync(core);
+        };
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            if (!closed && !string.IsNullOrWhiteSpace(core.DocumentTitle))
+                Title = core.DocumentTitle;
+        };
+        return core;
+    }
+
+    private async Task ScanProfileCandidatesAsync(CoreWebView2 core)
+    {
+        foreach (var delayMs in new[] { 1200, 3500 })
+        {
+            try
+            {
+                await Task.Delay(delayMs);
+                if (closed) return;
+                var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+                var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+                if (!closed) onProfileCandidates?.Invoke(emailRaw, avatarRaw);
+            }
+            catch { return; }
+        }
+    }
+}

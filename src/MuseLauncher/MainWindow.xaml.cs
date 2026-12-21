@@ -1,11 +1,15 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -16,45 +20,40 @@ namespace MuseLauncher;
 /// <summary>窗口管理展示状态；协调器统一拥有创建中和常驻会话，实际释放淘汰资源。</summary>
 public partial class MainWindow : Window
 {
-    private static readonly SolidColorBrush ReviewAmberBrush = CreateFrozenBrush(0xF5, 0x9E, 0x0B);
-    private static readonly SolidColorBrush ReviewPillBrush = CreateFrozenBrush(0xD9, 0x77, 0x06);
-    private static readonly SolidColorBrush RunningPillBrush = CreateFrozenBrush(0x2F, 0x7C, 0xF6);
-    private static readonly SolidColorBrush EvictedPillBrush = CreateFrozenBrush(0x64, 0x74, 0x8B);
-    private static readonly SolidColorBrush DonePillBrush = CreateFrozenBrush(0x22, 0xA8, 0x49);
-
-    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
-        brush.Freeze();
-        return brush;
-    }
-
     private const int MaxAliveWebviews = 4;
     private const int MinSplashMs = 500;
     private const int SplashTimeoutMs = 8000;
     private readonly AccountsStore store;
     private readonly SessionCoordinator<AccountWebHost, BrowserSessionConfiguration> sessions;
     private readonly BrowserViewState viewState = new();
-    private readonly TaskBoardStore taskBoard = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly HashSet<long> changingAccounts = new();
     private readonly Dictionary<long, int> recoveryAttempts = new();
+    // 邮箱识别进行中标记，避免同账号并发扫描。
+    private readonly HashSet<long> emailProbeInFlight = new();
+    // 头像回填进行中标记（弹窗路径与进入识别共用，避免并发取图）。
+    private readonly HashSet<long> avatarApplyInFlight = new();
     private readonly string profilesRoot;
     private readonly string avatarDirectory;
     private readonly string appDataDir;
-    private readonly PluginManager pluginManager;
     private readonly string startUrl;
     private readonly DispatcherTimer toastTimer;
     private readonly DispatcherTimer idleSuspendTimer;
     private CancellationTokenSource? transition;
     private AppUpdateHelper.ReleaseInfo? latestRelease;
     private bool checkingUpdate;
-    private bool isDarkTheme = true;
-    private int autoApproveLevel;
-    private bool taskBoardEnabled;
-    private bool showingTaskTab;
-    private bool taskListDirty = true;
-    private ThemePalette palette = ThemePalette.Dark;
+    private bool isDarkTheme;
+    private ThemePalette palette = ThemePalette.Light;
+    private string sidebarBackgroundId = Appearance.DefaultBackgroundId;
+    // 侧栏专用配色：随背景深浅切换（浅渐变深字、深背景白字），与主区主题独立。
+    private Brush sbForeground = Appearance.Solid("#1D1D1F");
+    private Brush sbSecondary = Appearance.Solid("#424245");
+    private Brush sbMuted = Appearance.Solid("#6E6E73");
+    private Brush sbRowBg = Appearance.Solid("#FFFFFF", 0x99);
+    private Brush sbRowActiveBg = Brushes.White;
+    private Brush sbButtonBg = Appearance.Solid("#FFFFFF", 0xB3);
+    private Brush sbBorder = Appearance.Solid("#1D1D1F", 0x1F);
+    private Brush sbAccent = Appearance.Solid("#0066CC");
     private long splashShownAt;
     private long editId = -1;
     private long confirmDelId = -1;
@@ -80,33 +79,22 @@ public partial class MainWindow : Window
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MuseLauncher");
         appDataDir = appDir;
         avatarDirectory = Path.Combine(appDir, "Avatars");
-        pluginManager = new PluginManager(appDir);
         store = new AccountsStore(new FileKeyValueStore(Path.Combine(appDir, "accounts.json")),
             id => Directory.Exists(ProfilePath(id)));
         Strings.SetLanguage(store.GetLanguage());
         isDarkTheme = store.IsDarkTheme();
-        autoApproveLevel = store.GetAutoApproveLevel();
-        taskBoardEnabled = store.IsTaskBoardEnabled();
-        InitSharedSpace(dataDirectory != null ? Path.Combine(dataDirectory, "SharedSpace") : null);
-        InitMergedPools(dataDirectory ?? appDir);
+        sidebarBackgroundId = store.GetSidebarBackground();
+        if (!Appearance.IsKnownBackground(sidebarBackgroundId))
+            sidebarBackgroundId = Appearance.DefaultBackgroundId;
+        drawerManuallyExpanded = store.IsSidebarExpanded();
         palette = ThemePalette.For(isDarkTheme);
         ApplyLanguage();
         ApplyThemeVisuals();
-        UpdateGlobalSettingsBadge();
-        RefreshPluginsBadge();
-        RenderDrawerTabsAndPanels();
+        UpdateSidebarLayout(animate: false);
         VersionBadgeText.Text = "v" + UpdateService.CurrentVersion;
 
         sessions = new SessionCoordinator<AccountWebHost, BrowserSessionConfiguration>(MaxAliveWebviews,
-            CreateWebViewAsync, host =>
-            {
-                if (!closing && !changingAccounts.Contains(host.AccountId) && taskBoardEnabled)
-                {
-                    taskBoard.MarkEvicted(host.AccountId);
-                    RenderTaskBoard();
-                }
-                return host.DisposeAsync().AsTask();
-            });
+            CreateWebViewAsync, host => host.DisposeAsync().AsTask());
         toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         toastTimer.Tick += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         idleSuspendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
@@ -154,11 +142,10 @@ public partial class MainWindow : Window
         {
 #if DEBUG
             var command = LaunchCommands.Parse(args);
-            if (!string.IsNullOrEmpty(command.StartPool)) await ActivateMergedPoolAsync(command.StartPool);
-            else if (command.StartAccount > 0) await SwitchTo(command.StartAccount, animate: true);
+            if (command.StartAccount > 0) await SwitchTo(command.StartAccount, animate: true);
             if (command.HasFullscreen) SetFullscreen(command.Fullscreen);
             if (command.ShowDrawer) OpenDrawer();
-            if (command.SearchQuery != null) { OpenDrawer(); SearchInput.Text = command.SearchQuery; }
+            if (command.SearchQuery != null) OpenDrawer(); // 搜索框已去掉，旧参数仅展开侧栏
             if (command.HasOpenConfig)
             {
                 var id = command.OpenConfigId > 0 ? command.OpenConfigId : store.GetCurrentId();
@@ -169,8 +156,7 @@ public partial class MainWindow : Window
             if (command.DumpAuth) await DumpAuthStateAsync();
 #else
             var command = LaunchCommands.ParseSafeNavigation(args);
-            if (!string.IsNullOrEmpty(command.StartPool)) await ActivateMergedPoolAsync(command.StartPool);
-            else if (command.StartAccount > 0) await SwitchTo(command.StartAccount, animate: true);
+            if (command.StartAccount > 0) await SwitchTo(command.StartAccount, animate: true);
             if (command.HasFullscreen) SetFullscreen(command.Fullscreen);
 #endif
         }
@@ -206,9 +192,7 @@ public partial class MainWindow : Window
 
         Strings.SetLanguage(normalized);
         ApplyLanguage();
-        UpdateGlobalSettingsBadge();
         RenderAccounts();
-        RenderTaskBoard();
         Toast(Strings.ToastLanguageChanged);
         return normalized;
     }
@@ -218,33 +202,21 @@ public partial class MainWindow : Window
         Title = Strings.AppName;
         SidebarEdgeTrigger.ToolTip = Strings.CdShowSidebar;
         BtnRailExpand.ToolTip = Strings.CdExpand;
-        BtnRailTasks.ToolTip = Strings.CdOpenTaskBoard;
-        BtnRailPlugins.ToolTip = Strings.IsChinese ? "扩展插件市场" : "Plugin Market";
         BtnRailTheme.ToolTip = Strings.CdToggleTheme;
         BtnFullscreen.ToolTip = Strings.CdFullscreen;
         BtnRailAdd.ToolTip = Strings.CdAdd;
+        BtnRailSettings.ToolTip = Strings.CdGlobalSettings;
 
         DrawerTitleText.Text = Strings.DrawerTitle;
         BtnHideSidebar.ToolTip = Strings.CdHideSidebar;
         BtnCollapse.ToolTip = Strings.CdCollapse;
         BtnDrawerTheme.ToolTip = Strings.CdToggleTheme;
-        BtnTabAccounts.Content = Strings.TabAccounts;
 
         BtnAddAccount.ToolTip = Strings.AddAccountSub;
         AddCardTitle.Text = Strings.AddAccount;
-        BtnPlugins.ToolTip = Strings.IsChinese
-            ? "浏览官方在线插件市场、导入本地 .zip 并管理已安装插件"
-            : "Browse the Official Plugin Market, import local .zip packages, and manage installed plugins";
-        PluginsLabel.Text = Strings.IsChinese ? "扩展插件" : "Plugins";
         BtnGlobalSettings.ToolTip = Strings.CdGlobalSettingsTooltip;
         GlobalSettingsLabel.Text = Strings.GsTitle;
         DrawerFootnoteText.Text = Strings.DrawerFootnoteShort;
-        DrawerEmpty.Text = Strings.SearchEmpty;
-
-        BtnClearAllTasks.Content = Strings.TaskBoardClearAll;
-        TaskBoardEmpty.Text = Strings.TaskBoardEmpty;
-        ApplySharedSpaceLanguage();
-        ApplyMergedPoolLanguage();
 
         BtnReturnMuse.Content = Strings.NavReturnMuse;
         BtnNavBack.Content = Strings.NavBack;
@@ -278,75 +250,80 @@ public partial class MainWindow : Window
         Toast(isDarkTheme ? Strings.ToastThemeDark : Strings.ToastThemeLight);
     }
 
+    private static SolidColorBrush FrozenBrush(uint argb)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(
+            (byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb));
+        brush.Freeze();
+        return brush;
+    }
+
     private void ApplyThemeVisuals()
     {
         Background = palette.WindowBg;
-        SidebarBorder.Background = palette.RailBg;
-        SidebarBorder.BorderBrush = palette.BorderBrush;
-        DrawerContent.Background = palette.DrawerBg;
+        ApplySidebarBackground();
+        DrawerContent.Background = Brushes.Transparent;
         MainAreaGrid.Background = palette.SurfaceBg;
         WebContainer.Background = palette.SurfaceBg;
         EmptyState.Background = palette.SurfaceBg;
         Splash.Background = palette.SplashOverlayBg;
         ErrorOverlay.Background = palette.SurfaceBg;
 
-        // 夜间显示太阳(切日间)，日间显示月亮(切夜间)
-        IconRailTheme.Text = isDarkTheme ? "\uE706" : "\uE708";
-        IconDrawerTheme.Text = isDarkTheme ? "\uE706" : "\uE708";
-        IconRailExpand.Foreground = palette.SecondaryText;
-        IconRailTasks.Foreground = palette.SecondaryText;
-        IconRailPlugins.Foreground = palette.SecondaryText;
-        IconRailTheme.Foreground = palette.SecondaryText;
-        IconFullscreen.Foreground = palette.SecondaryText;
-        IconRailAdd.Foreground = palette.Accent;
+        // Lucide 矢量图标（不依赖图标字体）；夜间显示太阳(切日间)，日间显示月亮(切夜间)
+        var themeIcon = isDarkTheme ? "sun" : "moon";
+        BtnRailExpand.Content = LucideIcons.Create("menu", 19, sbSecondary);
+        BtnRailTheme.Content = LucideIcons.Create(themeIcon, 19, sbSecondary);
+        BtnFullscreen.Content = LucideIcons.Create("maximize", 18, sbSecondary);
+        BtnRailSettings.Content = LucideIcons.Create("settings", 19, sbSecondary);
+        BtnRailAdd.Content = LucideIcons.Create("plus", 19, sbAccent);
+        BtnHideSidebar.Content = LucideIcons.Create("panel-left-close", 17, sbSecondary);
+        BtnCollapse.Content = LucideIcons.Create("chevron-left", 17, sbSecondary);
+        BtnDrawerTheme.Content = LucideIcons.Create(themeIcon, 17, sbSecondary);
+        AddCardPlusHost.Content = LucideIcons.Create("plus", 13, sbAccent);
+        GlobalSettingsIconHost.Content = LucideIcons.Create("settings", 16, sbSecondary);
+        IconLockHost.Content = LucideIcons.Create("lock", 13, sbMuted);
 
-        DrawerTitleText.Foreground = palette.Foreground;
-        AccCount.Foreground = palette.MutedText;
-        BtnHideSidebar.Background = palette.ButtonBg;
-        IconHideSidebar.Foreground = palette.SecondaryText;
-        BtnCollapse.Background = palette.ButtonBg;
-        IconCollapse.Foreground = palette.SecondaryText;
-        BtnDrawerTheme.Background = palette.ButtonBg;
-        IconDrawerTheme.Foreground = palette.SecondaryText;
+        // 全局菜单配色随主题（App.xaml 的 DynamicResource）
+        var res = Application.Current.Resources;
+        res["MenuBg"] = palette.DrawerBg;
+        res["MenuBorder"] = palette.BorderBrush;
+        res["MenuFg"] = palette.Foreground;
+        res["MenuHoverBg"] = palette.RowActiveBg;
+        res["MenuSeparator"] = palette.BorderBrush;
 
-        SearchBorder.Background = palette.InputBg;
-        SearchBorder.BorderBrush = palette.BorderBrush;
-        IconSearch.Foreground = palette.MutedText;
-        SearchInput.Foreground = palette.Foreground;
-        SearchInput.CaretBrush = palette.Foreground;
+        // 全局滚动条滑块随主题：浅色半透明黑、深色半透明白（悬停/拖动加深）
+        res["ScrollThumb"] = FrozenBrush(isDarkTheme ? 0x4DFFFFFFu : 0x38000000u);
+        res["ScrollThumbHover"] = FrozenBrush(isDarkTheme ? 0x73FFFFFFu : 0x66000000u);
+        res["ScrollThumbPressed"] = FrozenBrush(isDarkTheme ? 0x99FFFFFFu : 0x80000000u);
 
-        DrawerBottomDock.BorderBrush = palette.BorderBrush;
-        BtnAddAccount.Background = palette.CardBg;
-        AddCardIconBg.Background = palette.InputBg;
-        AddCardPlus.Foreground = palette.Accent;
-        AddCardTitle.Foreground = palette.Foreground;
-        AddCardSub.Foreground = palette.MutedText;
+        DrawerTitleText.Foreground = sbForeground;
+        AccCount.Foreground = sbMuted;
+        BtnHideSidebar.Background = sbButtonBg;
+        BtnCollapse.Background = sbButtonBg;
+        BtnDrawerTheme.Background = sbButtonBg;
 
+        DrawerBottomDock.BorderBrush = sbBorder;
+        BtnAddAccount.Background = sbButtonBg;
+        AddCardIconBg.Background = sbRowBg;
+        AddCardTitle.Foreground = sbAccent;
+        AddCardSub.Foreground = sbMuted;
+
+        BtnEmptyAdd.Background = palette.Accent;
+        BtnEmptyAdd.Foreground = Brushes.White;
+        BtnRetry.Background = palette.Accent;
+        BtnRetry.Foreground = Brushes.White;
         BtnEmptyImport.Background = palette.ButtonBg;
         BtnEmptyImport.Foreground = palette.Foreground;
-        BtnPlugins.Background = palette.CardBg;
-        BtnPlugins.Foreground = palette.Foreground;
-        PluginsCountBadge.Foreground = palette.Accent;
-        BtnGlobalSettings.Background = palette.CardBg;
-        BtnGlobalSettings.Foreground = palette.Foreground;
-        GlobalSettingsBadge.Foreground = palette.Accent;
-        UpdateGlobalSettingsBadge();
-        TaskBoardSummary.Foreground = palette.MutedText;
-        TaskBoardEmpty.Foreground = palette.MutedText;
-        BtnClearAllTasks.Background = palette.ButtonBg;
-        BtnClearAllTasks.Foreground = palette.SecondaryText;
-        ApplySharedSpaceTheme();
-        ApplyMergedPoolTheme();
-        RenderDrawerTabsAndPanels();
-
-        IconLock.Foreground = palette.MutedText;
-        DrawerFootnoteText.Foreground = palette.MutedText;
-        VersionBadgeText.Foreground = palette.MutedText;
-        DrawerEmpty.Foreground = palette.MutedText;
+        BtnGlobalSettings.Background = sbButtonBg;
+        BtnGlobalSettings.Foreground = sbForeground;
+        GlobalSettingsBadge.Foreground = sbAccent;
+        DrawerFootnoteText.Foreground = sbMuted;
+        VersionBadgeText.Foreground = sbMuted;
 
         ExternalNavBar.Background = palette.ExternalBarBg;
         ExternalNavBar.BorderBrush = palette.BorderBrush;
         BtnReturnMuse.Background = palette.Accent;
+        BtnReturnMuse.Foreground = Brushes.White;
         BtnNavBack.Background = palette.ButtonBg;
         BtnNavBack.Foreground = palette.Foreground;
         BtnOpenExternal.Background = palette.ButtonBg;
@@ -354,8 +331,9 @@ public partial class MainWindow : Window
         ExternalHostText.Foreground = palette.MutedText;
         PageProgressBar.Foreground = palette.Accent;
 
-        EmptyLogoBorder.Background = palette.TileBg;
-        EmptyLogoText.Foreground = palette.Accent;
+        EmptyLogoBorder.Background = palette.Accent;
+        EmptyLogoText.Foreground = Brushes.White;
+        EmptyLogoText.Opacity = 1;
         EmptyTitleText.Foreground = palette.Foreground;
         EmptySubText.Foreground = palette.MutedText;
 
@@ -374,336 +352,146 @@ public partial class MainWindow : Window
         ToastBorder.BorderBrush = palette.ToastBorder;
     }
 
-    private void UpdateGlobalSettingsBadge()
+    /// <summary>应用侧栏背景（渐变/纯色/图片）并按背景深浅切换侧栏文字色；图片失效回退默认渐变。</summary>
+    private void ApplySidebarBackground()
     {
-        if (GlobalSettingsBadge == null) return;
-        var parts = new List<string>();
-        if (autoApproveLevel > AutoApproveHelper.LevelOff) parts.Add(Strings.F(nameof(Strings.GsBadgeApproveFmt), autoApproveLevel));
-        if (taskBoardEnabled) parts.Add(Strings.GsBadgeTask);
-        if (sharedSpaceEnabled) parts.Add(Strings.GsBadgeShared);
-        if (parts.Count > 0)
+        Brush brush;
+        bool dark;
+        if (sidebarBackgroundId == Appearance.ImageBackgroundId)
         {
-            GlobalSettingsBadge.Text = string.Join(" · ", parts);
-            GlobalSettingsBadge.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            GlobalSettingsBadge.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private bool ToggleTaskBoard()
-    {
-        if (closing) return taskBoardEnabled;
-        var next = !taskBoardEnabled;
-        try { store.SetTaskBoardEnabled(next); }
-        catch (Exception ex) { ReportOperationFailure(Strings.ToastTaskBoardSaveFailed, ex); return taskBoardEnabled; }
-
-        taskBoardEnabled = next;
-        if (!next)
-        {
-            showingTaskTab = false;
-            taskBoard.ClearAll();
-        }
-        foreach (var host in sessions.Snapshot().Values)
-            _ = host.ApplyTaskBoardAsync(taskBoardEnabled);
-
-        UpdateGlobalSettingsBadge();
-        RenderTaskBoard();
-        Toast(taskBoardEnabled ? Strings.ToastTaskBoardOn : Strings.ToastTaskBoardOff);
-        return taskBoardEnabled;
-    }
-
-    private void OnRailTasksClick(object sender, RoutedEventArgs e)
-    {
-        if (!taskBoardEnabled) return;
-        showingSharedTab = false;
-        showingTaskTab = true;
-        OpenDrawer();
-        RenderDrawerTabsAndPanels();
-    }
-
-    private void OnTabAccountsClick(object sender, RoutedEventArgs e)
-    {
-        showingTaskTab = false;
-        showingSharedTab = false;
-        RenderDrawerTabsAndPanels();
-    }
-
-    private void OnTabTasksClick(object sender, RoutedEventArgs e)
-    {
-        if (!taskBoardEnabled) return;
-        showingSharedTab = false;
-        showingTaskTab = true;
-        RenderDrawerTabsAndPanels();
-    }
-
-    private void OnClearAllTasksClick(object sender, RoutedEventArgs e)
-    {
-        taskBoard.ClearAll();
-        RenderTaskBoard();
-    }
-
-    private void OnTaskEventReceived(AccountWebHost host, string rawJson)
-    {
-        if (closing || !taskBoardEnabled) return;
-        var parsed = TaskBoardStore.ParseEventJson(rawJson);
-        if (parsed == null) return;
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (taskBoard.ReportEvent(host.AccountId, parsed.Type, parsed.Url, parsed.Title, parsed.Summary, nowMs))
-            RenderTaskBoard();
-    }
-
-    private void RenderTaskBoard() => RenderDrawerTabsAndPanels();
-
-    private void RenderTaskBoardBody()
-    {
-        if (RailTaskGrid == null || DrawerTabBar == null) return;
-        if (!taskBoardEnabled)
-        {
-            RailTaskGrid.Visibility = Visibility.Collapsed;
-            if (TaskList.Children.Count > 0) TaskList.Children.Clear();
-            taskListDirty = false;
-            return;
-        }
-
-        var snap = taskBoard.Snapshot();
-        RailTaskGrid.Visibility = Visibility.Visible;
-
-        if (snap.TotalCount > 0)
-        {
-            RailTaskCount.Text = snap.TotalCount > 99 ? "99+" : snap.TotalCount.ToString(CultureInfo.InvariantCulture);
-            RailTaskBadge.Background = snap.NeedsReviewCount > 0
-                ? ReviewAmberBrush
-                : snap.ActiveCount > 0
-                    ? palette.Accent
-                    : palette.StatusLogged;
-            RailTaskBadge.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            RailTaskBadge.Visibility = Visibility.Collapsed;
-        }
-
-        BtnTabTasks.Content = snap.TotalCount > 0 ? Strings.F(nameof(Strings.TabTasksCountFmt), snap.TotalCount) : Strings.TabTasks;
-
-        TaskBoardSummary.Text = Strings.F(nameof(Strings.TaskBoardSummaryFmt), snap.ActiveCount, snap.CompletedCount);
-        BtnClearAllTasks.IsEnabled = snap.TotalCount > 0;
-        TaskBoardEmpty.Visibility = snap.TotalCount == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        var listVisible = DrawerContent.Visibility == Visibility.Visible && showingTaskTab;
-        if (!listVisible)
-        {
-            taskListDirty = true;
-            return;
-        }
-        taskListDirty = false;
-
-        TaskList.Children.Clear();
-        if (snap.TotalCount == 0) return;
-
-        var activeGroup = snap.Tasks.Where(t => t.State != TaskBriefState.Completed).ToList();
-        var doneGroup = snap.Tasks.Where(t => t.State == TaskBriefState.Completed).ToList();
-
-        if (activeGroup.Count > 0)
-        {
-            TaskList.Children.Add(MakeTaskSectionHeader(Strings.F(nameof(Strings.TaskSectionInProgressFmt), activeGroup.Count)));
-            foreach (var item in activeGroup) TaskList.Children.Add(MakeTaskCard(item));
-        }
-        if (doneGroup.Count > 0)
-        {
-            TaskList.Children.Add(MakeTaskSectionHeader(Strings.F(nameof(Strings.TaskSectionCompletedFmt), doneGroup.Count)));
-            foreach (var item in doneGroup) TaskList.Children.Add(MakeTaskCard(item));
-        }
-    }
-
-    private TextBlock MakeTaskSectionHeader(string title) => new()
-    {
-        Text = title,
-        Foreground = palette.MutedText,
-        FontSize = 11,
-        FontWeight = FontWeights.Bold,
-        Margin = new Thickness(4, 6, 4, 4),
-    };
-
-    private FrameworkElement MakeTaskCard(TaskBrief brief)
-    {
-        var account = store.FindById(brief.AccountId);
-        var accountName = account?.Name ?? Strings.F(nameof(Strings.TaskAccountFallbackFmt), brief.AccountId);
-
-        var card = new Border
-        {
-            Background = palette.RowBg,
-            BorderBrush = brief.State == TaskBriefState.NeedsReview
-                ? ReviewAmberBrush
-                : brief.State == TaskBriefState.Running ? palette.Accent : palette.BorderBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(9, 8, 9, 8),
-            Margin = new Thickness(0, 0, 0, 6),
-            Cursor = Cursors.Hand,
-            ToolTip = Strings.TaskCardTooltip,
-        };
-
-        var root = new StackPanel();
-        var header = new DockPanel { LastChildFill = true };
-
-        var removeBtn = new Button
-        {
-            Content = "×",
-            Width = 22,
-            Height = 22,
-            FontSize = 13,
-            FontWeight = FontWeights.Bold,
-            Foreground = palette.MutedText,
-            Background = palette.ButtonBg,
-            Template = (ControlTemplate)Resources["PillTemplate"],
-            ToolTip = Strings.TaskRemoveTooltip,
-            Margin = new Thickness(4, 0, 0, 0),
-        };
-        DockPanel.SetDock(removeBtn, Dock.Right);
-        removeBtn.Click += (_, e) =>
-        {
-            e.Handled = true;
-            taskBoard.Remove(brief.Key);
-            RenderTaskBoard();
-        };
-        header.Children.Add(removeBtn);
-
-        var (pillText, pillBrush) = brief.State switch
-        {
-            TaskBriefState.NeedsReview => (Strings.TaskStatusReview, ReviewPillBrush),
-            TaskBriefState.Running => (brief.Evicted ? Strings.TaskStatusEvicted : Strings.TaskStatusRunning, brief.Evicted ? EvictedPillBrush : RunningPillBrush),
-            _ => (Strings.TaskStatusCompleted, DonePillBrush),
-        };
-        var pill = new Border
-        {
-            Background = pillBrush,
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(6, 2, 6, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 0, 0),
-            Child = new TextBlock { Text = pillText, Foreground = Brushes.White, FontSize = 10, FontWeight = FontWeights.Bold },
-        };
-        DockPanel.SetDock(pill, Dock.Right);
-        header.Children.Add(pill);
-
-        var tile = AvatarStore.MakeAvatarTile(22, account?.Avatar, account?.AvatarImage, palette);
-        DockPanel.SetDock(tile, Dock.Left);
-        header.Children.Add(tile);
-
-        header.Children.Add(new TextBlock
-        {
-            Text = accountName,
-            Foreground = palette.SecondaryText,
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-
-        root.Children.Add(header);
-        root.Children.Add(new TextBlock
-        {
-            Text = string.IsNullOrEmpty(brief.Title) ? Strings.TaskDefaultTitleNew : Strings.LocalizeTaskText(brief.Title),
-            Foreground = palette.Foreground,
-            FontSize = 12.5,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 5, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        if (!string.IsNullOrEmpty(brief.Summary))
-        {
-            root.Children.Add(new TextBlock
+            var file = store.GetSidebarBackgroundImage();
+            var path = file.Length == 0 ? "" : Path.Combine(appDataDir, "backgrounds", Path.GetFileName(file));
+            var image = Appearance.ImageBrush(path);
+            if (image != null)
             {
-                Text = Strings.LocalizeTaskText(brief.Summary),
-                Foreground = palette.MutedText,
-                FontSize = 11,
-                Margin = new Thickness(0, 2, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
+                brush = image;
+                dark = isDarkTheme;
+                SidebarOverlay.Background = Appearance.Solid(dark ? "#000000" : "#FFFFFF", 0x59);
+            }
+            else
+            {
+                var preset = Appearance.FindPreset(Appearance.DefaultBackgroundId)!;
+                brush = preset.CreateBrush();
+                dark = preset.Dark;
+                SidebarOverlay.Background = Brushes.Transparent;
+            }
         }
-
-        card.Child = root;
-        card.MouseLeftButtonUp += async (_, e) =>
+        else
         {
-            if (IsButtonSource(e.OriginalSource as DependencyObject)) return;
-            e.Handled = true;
-            await OpenTaskBriefAsync(brief);
-        };
-        return card;
+            var preset = Appearance.FindPreset(sidebarBackgroundId)
+                ?? Appearance.FindPreset(Appearance.DefaultBackgroundId)!;
+            brush = preset.CreateBrush();
+            dark = preset.Dark;
+            SidebarOverlay.Background = Brushes.Transparent;
+        }
+        SidebarBorder.Background = brush;
+        if (dark)
+        {
+            sbForeground = Brushes.White;
+            sbSecondary = Appearance.Solid("#E5E7EB");
+            sbMuted = Appearance.Solid("#C7C7CC");
+            sbRowBg = Appearance.Solid("#FFFFFF", 0x26);
+            sbRowActiveBg = Brushes.White;
+            sbButtonBg = Appearance.Solid("#FFFFFF", 0x33);
+            sbBorder = Appearance.Solid("#FFFFFF", 0x33);
+            sbAccent = Appearance.Solid("#0A84FF");
+        }
+        else
+        {
+            sbForeground = Appearance.Solid("#1D1D1F");
+            sbSecondary = Appearance.Solid("#424245");
+            sbMuted = Appearance.Solid("#6E6E73");
+            sbRowBg = Appearance.Solid("#FFFFFF", 0x99);
+            sbRowActiveBg = Brushes.White;
+            sbButtonBg = Appearance.Solid("#FFFFFF", 0xB3);
+            sbBorder = Appearance.Solid("#1D1D1F", 0x1F);
+            sbAccent = Appearance.Solid("#0066CC");
+        }
+        SidebarBorder.BorderBrush = sbBorder;
+        SidebarEdgeTrigger.Background = sbAccent;
     }
 
-    private async Task OpenTaskBriefAsync(TaskBrief brief)
+    private string SetSidebarBackground(string id)
     {
-        taskBoard.Remove(brief.Key);
-        RenderTaskBoard();
-        if (store.FindById(brief.AccountId) == null) return;
+        if (!Appearance.IsKnownBackground(id)) id = Appearance.DefaultBackgroundId;
+        try { store.SetSidebarBackground(id); }
+        catch (Exception ex) { ReportOperationFailure(Strings.GsBackgroundTitle, ex); return sidebarBackgroundId; }
+        sidebarBackgroundId = id;
+        ApplyThemeVisuals();
+        RenderAccounts();
+        return sidebarBackgroundId;
+    }
 
-        await SwitchTo(brief.AccountId, animate: true);
-        if (closing || string.IsNullOrEmpty(brief.ChatUrl) || !MuseUrlHelper.IsMusePage(brief.ChatUrl)) return;
-        if (sessions.Current is { IsDisposed: false } host && host.AccountId == brief.AccountId)
+    /// <summary>选择背景图片：复制到数据目录 backgrounds，持久化后立即应用。取消/失败返回当前 id。</summary>
+    private string PickSidebarBackgroundImage()
+    {
+        var dialog = new OpenFileDialog
         {
-            var currentNorm = TaskBoardStore.NormalizeChatUrl(host.CurrentUrl);
-            var targetNorm = TaskBoardStore.NormalizeChatUrl(brief.ChatUrl);
-            if (!string.IsNullOrEmpty(targetNorm) && !string.Equals(currentNorm, targetNorm, StringComparison.Ordinal))
-                host.Navigate(brief.ChatUrl);
+            Title = Strings.GsBackgroundPickImage,
+            Filter = Strings.ConfigAvatarDialogFilter,
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != true) return sidebarBackgroundId;
+        try
+        {
+            var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+            if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+                throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
+            if (new FileInfo(dialog.FileName).Length > 10 * 1024 * 1024)
+                throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
+            var dir = Path.Combine(appDataDir, "backgrounds");
+            Directory.CreateDirectory(dir);
+            var name = "bg-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + extension;
+            File.Copy(dialog.FileName, Path.Combine(dir, name), overwrite: true);
+            store.SetSidebarBackgroundImage(name);
+            return SetSidebarBackground(Appearance.ImageBackgroundId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Toast(Strings.F(nameof(Strings.ConfigAvatarReadFailedFmt), ex.Message));
+            return sidebarBackgroundId;
         }
     }
 
-    private int SetAutoApproveLevel(int nextLevel)
+    /// <summary>一键导出诊断包：脱敏日志 + 版本/环境信息打包 zip（不含账号、代理与 Cookie）。</summary>
+    private void ExportDiagnostics()
     {
-        nextLevel = AutoApproveHelper.ClampLevel(nextLevel);
-        if (nextLevel == autoApproveLevel || closing) return autoApproveLevel;
-        if (autoApproveLevel == AutoApproveHelper.LevelOff && nextLevel > AutoApproveHelper.LevelOff)
+        try
         {
-            var confirm = MessageBox.Show(
-                Strings.F(nameof(Strings.GsAutoApproveConfirmMsgFmt), nextLevel, Strings.AutoApproveLevelShortName(nextLevel)),
-                Strings.GsAutoApproveConfirmTitle,
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question,
-                MessageBoxResult.No);
-            if (confirm != MessageBoxResult.Yes) return autoApproveLevel;
+            var dialog = new SaveFileDialog
+            {
+                Title = Strings.GsDiagnosticsTitle,
+                Filter = "Zip (*.zip)|*.zip",
+                FileName = $"MuseLauncher-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            using var archive = ZipFile.Open(dialog.FileName, ZipArchiveMode.Create);
+            var info = new StringBuilder()
+                .AppendLine($"version={UpdateService.CurrentVersion}")
+                .AppendLine($"assembly={Assembly.GetExecutingAssembly().GetName().Version}")
+                .AppendLine($"os={Environment.OSVersion}")
+                .AppendLine($"runtime={Environment.Version}")
+                .AppendLine($"accounts={store.All().Count}")
+                .AppendLine($"exportedAt={DateTimeOffset.Now:O}")
+                .ToString();
+            var infoEntry = archive.CreateEntry("info.txt");
+            using (var writer = new StreamWriter(infoEntry.Open())) writer.Write(info);
+            if (File.Exists(Log.FilePath))
+            {
+                // 导出前再脱敏一遍，覆盖旧版本写入的未脱敏行。
+                var redacted = Log.Redact(File.ReadAllText(Log.FilePath));
+                var logEntry = archive.CreateEntry("log.txt");
+                using var writer = new StreamWriter(logEntry.Open());
+                writer.Write(redacted);
+            }
+            Toast(Strings.F(nameof(Strings.GsDiagnosticsDoneFmt), dialog.FileName));
         }
-        try { store.SetAutoApproveLevel(nextLevel); }
-        catch (Exception ex) { ReportOperationFailure(Strings.ToastAutoApproveSaveFailed, ex); return autoApproveLevel; }
-
-        autoApproveLevel = nextLevel;
-        UpdateGlobalSettingsBadge();
-        foreach (var host in sessions.Snapshot().Values)
-            _ = host.ApplyAutoApproveLevelAsync(autoApproveLevel);
-        Toast(autoApproveLevel == AutoApproveHelper.LevelOff
-            ? Strings.ToastAutoApproveOff
-            : Strings.F(nameof(Strings.ToastAutoApproveSetFmt), autoApproveLevel, Strings.AutoApproveLevelShortName(autoApproveLevel)));
-        return autoApproveLevel;
-    }
-
-    private void RefreshPluginsBadge()
-    {
-        var count = pluginManager.ListInstalled().Count;
-        PluginsCountBadge.Text = count.ToString();
-        PluginsCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OnOpenPluginsClick(object sender, RoutedEventArgs e)
-    {
-        if (closing) return;
-        var dlg = new PluginsWindow(pluginManager, appDataDir, isDarkTheme, LaunchInstalledPlugin)
+        catch (Exception ex)
         {
-            Owner = this,
-        };
-        dlg.ShowDialog();
-        RefreshPluginsBadge();
-    }
-
-    private void LaunchInstalledPlugin(InstalledPlugin plugin)
-    {
-        var hostWin = new PluginHostWindow(plugin, pluginManager, appDataDir)
-        {
-            Owner = this,
-        };
-        hostWin.Show();
+            Log.I("App", "diagnostics export failed: " + ex.GetType().Name);
+            Toast(Strings.GsDiagnosticsFailed);
+        }
     }
 
     private void OnOpenGlobalSettingsClick(object sender, RoutedEventArgs e)
@@ -714,23 +502,19 @@ public partial class MainWindow : Window
         var dialog = new GlobalSettingsWindow(
             isDarkTheme,
             store.GetLanguage(),
-            autoApproveLevel,
-            taskBoardEnabled,
-            sharedSpaceEnabled,
-            sharedAutoArchiveEnabled,
             store.GetDownloadDirectory(),
             UpdateService.CurrentVersion,
             hasUpdate,
             toggleTheme: () => { OnToggleThemeClick(this, new RoutedEventArgs()); return isDarkTheme; },
             setLanguage: SetLanguage,
-            setAutoApproveLevel: SetAutoApproveLevel,
-            toggleTaskBoard: ToggleTaskBoard,
-            toggleSharedSpace: ToggleSharedSpace,
-            toggleSharedAutoArchive: ToggleSharedAutoArchive,
             pickDownloadDir: PickDownloadDirectory,
             resetDownloadDir: ResetDownloadDirectory,
             openCredentials: () => OnCredentialsClick(this, new RoutedEventArgs()),
-            checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()))
+            exportDiagnostics: ExportDiagnostics,
+            checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()),
+            sidebarBackground: sidebarBackgroundId,
+            setSidebarBackground: SetSidebarBackground,
+            pickSidebarBackgroundImage: PickSidebarBackgroundImage)
         { Owner = this };
         dialog.ShowDialog();
     }
@@ -870,9 +654,6 @@ public partial class MainWindow : Window
     private async Task SuspendIdleBackgroundSessionsAsync()
     {
         if (closing) return;
-        // L3 全后台保活永不挂起；L2 在窗口非最小化时不挂起其他已加载账号
-        if (autoApproveLevel >= AutoApproveHelper.LevelFullBackground) return;
-        if (autoApproveLevel >= AutoApproveHelper.LevelMultiAccount && WindowState != WindowState.Minimized) return;
         var current = sessions.Current;
         var snapshot = sessions.Snapshot();
         var now = Environment.TickCount64;
@@ -880,7 +661,7 @@ public partial class MainWindow : Window
             kv.Key,
             ReferenceEquals(current, kv.Value),
             kv.Value.IsSuspended,
-            kv.Value.IsBusyInBackground || (taskBoardEnabled && taskBoard.HasRunningTask(kv.Key)),
+            kv.Value.IsBusyInBackground,
             kv.Value.LastActiveAt));
 
         foreach (var id in IdleSuspendPolicy.SelectAccountsToSuspend(activities, now))
@@ -917,44 +698,49 @@ public partial class MainWindow : Window
         UpdateSidebarLayout();
     }
 
-    private void UpdateSidebarLayout()
+    private void UpdateSidebarLayout(bool animate = true)
     {
+        double target;
         if (fullscreen)
         {
-            SidebarCol.Width = new GridLength(0);
+            target = 0;
             Rail.Visibility = Visibility.Collapsed;
             DrawerContent.Visibility = Visibility.Collapsed;
             SidebarEdgeTrigger.Visibility = Visibility.Collapsed;
         }
         else if (sidebarHidden)
         {
-            SidebarCol.Width = new GridLength(4);
+            target = 4;
             Rail.Visibility = Visibility.Collapsed;
             DrawerContent.Visibility = Visibility.Collapsed;
             SidebarEdgeTrigger.Visibility = Visibility.Visible;
         }
         else if (drawerManuallyExpanded && !drawerAutoCollapsed)
         {
-            SidebarCol.Width = new GridLength(274);
+            // 同一侧栏加宽显示账号列表，不再与头像栏并排。
+            target = 274;
             Rail.Visibility = Visibility.Collapsed;
             DrawerContent.Visibility = Visibility.Visible;
             SidebarEdgeTrigger.Visibility = Visibility.Collapsed;
         }
         else
         {
-            SidebarCol.Width = new GridLength(56);
+            target = 56;
             Rail.Visibility = Visibility.Visible;
             DrawerContent.Visibility = Visibility.Collapsed;
             SidebarEdgeTrigger.Visibility = Visibility.Collapsed;
         }
-        if (DrawerContent.Visibility == Visibility.Visible && taskBoardEnabled && showingTaskTab && taskListDirty)
+        if (!animate || !IsLoaded || Math.Abs(SidebarBorder.Width - target) < 0.5)
         {
-            RenderTaskBoard();
+            SidebarBorder.BeginAnimation(WidthProperty, null);
+            SidebarBorder.Width = target;
+            return;
         }
-        if (DrawerContent.Visibility == Visibility.Visible && sharedSpaceEnabled && showingSharedTab && sharedListDirty)
+        var animation = new DoubleAnimation(target, TimeSpan.FromMilliseconds(180))
         {
-            RenderSharedSpace();
-        }
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        SidebarBorder.BeginAnimation(WidthProperty, animation);
     }
 
     // ---------- WebView2 生命周期与外链栏 ----------
@@ -964,8 +750,7 @@ public partial class MainWindow : Window
     {
         var host = await AccountWebHost.CreateAsync(id, configuration,
             control => WebContainer.Children.Add(control), cancellationToken,
-            isDarkTheme: isDarkTheme, downloadDirectory: store.GetDownloadDirectory(),
-            autoApproveLevel: autoApproveLevel, taskBoardEnabled: taskBoardEnabled);
+            isDarkTheme: isDarkTheme, downloadDirectory: store.GetDownloadDirectory());
         try
         {
             if (PendingCredentials.Exists(configuration.ProfileDirectory!))
@@ -987,10 +772,8 @@ public partial class MainWindow : Window
             host.NavigationCompleted += OnNavigationCompleted;
             host.RendererFailed += OnRendererFailed;
             host.CurrentUrlChanged += OnCurrentUrlChanged;
-            host.TaskEventReceived += OnTaskEventReceived;
-            host.PoolEventReceived += OnHostPoolEvent;
             host.DownloadCompleted += OnAccountDownloadCompleted;
-            host.SharedFeedCompleted += OnAccountSharedFeedCompleted;
+            host.ProfileCandidatesFound += OnPopupProfileCandidates;
             return host;
         }
         catch
@@ -1034,10 +817,15 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnAccountDownloadCompleted(AccountWebHost host, string resultPath)
+    {
+        if (closing) return;
+        Log.I("MuseWebview", $"download completed id={host.AccountId} file={Path.GetFileName(resultPath)}");
+    }
+
     private void OnCurrentUrlChanged(AccountWebHost host, string url)
     {
         if (closing) return;
-        OnHostPoolUrlChanged(host, url);
         if (!sessions.IsCurrent(host.AccountId, host)) return;
         RefreshNavigationChrome();
     }
@@ -1081,8 +869,7 @@ public partial class MainWindow : Window
                 Math.Max(0, MinSplashMs - (Environment.TickCount64 - splashShownAt)));
             RefreshVisibleState();
         }
-        _ = ProbeAliveAsync(host);
-        OnHostPoolNavigationCompleted(host, success);
+        _ = ProbeAliveAsync(host, emailProbe: success);
     }
 
     private async void OnRendererFailed(AccountWebHost host)
@@ -1137,10 +924,10 @@ public partial class MainWindow : Window
         var version = viewState.Begin(id, showSplash: animate || !hasWarmHost);
         splashShownAt = Environment.TickCount64;
         SplashName.Text = account.Name;
-        SplashTileHost.Child = AvatarStore.MakeAvatarTile(54, account.Avatar, account.AvatarImage, palette);
+        var splashIndex = store.All().ToList().FindIndex(a => a.Id == account.Id);
+        SplashTileHost.Child = AvatarStore.MakeAvatarTile(54, account.Avatar, account.AvatarImage, palette,
+            account.Color, Math.Max(0, splashIndex));
         RenderAccounts();
-        RenderSharedSpace();
-        RefreshMergedPoolBar();
         RefreshVisibleState();
         _ = HideSplashAfterDelayAsync(id, version, SplashTimeoutMs);
         try
@@ -1166,18 +953,14 @@ public partial class MainWindow : Window
             }
             host.ResumeIfSuspended();
             host.TouchActivity();
-            _ = host.ApplyAutoApproveLevelAsync(autoApproveLevel);
-            _ = host.ApplyTaskBoardAsync(taskBoardEnabled);
-            SyncHostPoolBridge(host);
-            RefreshMergedPoolBar();
-            viewState.BindHost(id, version);
+                viewState.BindHost(id, version);
             viewState.SetError(id, version, null);
             RefreshVisibleState();
             if (!host.HasNavigated) host.Navigate(startUrl);
             else if (host.Errored || reload) host.Reload();
             else _ = HideSplashAfterDelayAsync(id, version,
                 animate ? Math.Max(0, MinSplashMs - (Environment.TickCount64 - splashShownAt)) : 0);
-            _ = ProbeAliveAsync(host);
+            _ = ProbeAliveAsync(host, emailProbe: true);
         }
         catch (Exception ex)
         {
@@ -1206,16 +989,29 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>点添加账号先弹出新增窗口，保存才创建并切换，取消不创建。</summary>
     private async Task AddAccountAsync()
     {
         if (closing || credentialTransferBusy) return;
         try
         {
             var previous = store.FindById(store.GetCurrentId());
-            var account = store.AddDefault(previous?.Proxy, previous?.ForceProxy == true);
+            var draft = new Account(0, "")
+            {
+                Proxy = previous?.Proxy ?? "",
+                ForceProxy = previous?.ForceProxy == true,
+            };
+            Account? created = null;
+            var window = new AccountConfigWindow(draft, updated =>
+            {
+                created = store.AddNew(updated);
+            }, avatarDirectory, palette, isNew: true, accountIndex: store.All().Count) { Owner = this };
+            window.ShowDialog();
+            RenderAccounts();
+            if (!window.Saved || created == null) return;
             editId = confirmDelId = -1;
-            await SwitchTo(account.Id, animate: true);
-            Toast(string.Format(Strings.ToastCreatedFmt, account.Name));
+            await SwitchTo(created.Id, animate: true);
+            Toast(string.Format(Strings.ToastCreatedFmt, created.Name));
         }
         catch (Exception ex) { ReportOperationFailure(Strings.ToastAccountCreateFailed, ex); }
     }
@@ -1255,14 +1051,10 @@ public partial class MainWindow : Window
             // 落盘成功后才删目录，保存失败不会留下“账号仍在、登录数据已删”的状态。
             store.Remove(id);
             AvatarStore.DeleteImage(existing.AvatarImage);
-            taskBoard.RemoveByAccount(id);
-            mergedPools?.RemoveDeletedAccount(id, existing.Name);
-            SyncCurrentHostPoolHistory();
             recoveryAttempts.Remove(id);
             editId = confirmDelId = -1;
             RenderAccounts();
-            RenderTaskBoard();
-            var removed = await DeleteProfileDirectoryAsync(ProfilePath(id));
+                var removed = await DeleteProfileDirectoryAsync(ProfilePath(id));
             Toast(removed ? Strings.ToastDeleted : Strings.ToastDeleteDirBusy);
         }
         catch (Exception ex) { ReportOperationFailure(Strings.ToastDeleteIncomplete, ex); }
@@ -1289,14 +1081,213 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private async Task ProbeAliveAsync(AccountWebHost host)
+    private async Task ProbeAliveAsync(AccountWebHost host, bool emailProbe = false)
     {
         try
         {
             var names = await host.GetMuseCookieNamesAsync();
-            if (!closing && sessions.IsRegistered(host.AccountId, host)) UpdateLogged(host.AccountId, CookieProbe.IsLogged(names));
+            if (!closing && sessions.IsRegistered(host.AccountId, host))
+            {
+                var logged = CookieProbe.IsLogged(names);
+                UpdateLogged(host.AccountId, logged);
+                if (logged)
+                {
+                    // 每次点进账号（切换/页面加载完成）重新读取登录邮箱并更新显示。
+                    if (emailProbe) _ = TryAutoDetectProfileAsync(host);
+                }
+                else ClearEmailWhenLoggedOut(host.AccountId);
+            }
         }
         catch (Exception ex) { Log.I("MuseAuth", $"probe unavailable id={host.AccountId} type={ex.GetType().Name}"); }
+    }
+
+    /// <summary>检测为未登录：自动邮箱置空，手动值保留，列表显示「未登录」。</summary>
+    private void ClearEmailWhenLoggedOut(long id)
+    {
+        try
+        {
+            if (store.ClearEmail(id) && editId < 0 && confirmDelId < 0) RenderAccounts();
+        }
+        catch (Exception ex) { Log.I("MuseAuth", $"email clear failed id={id} type={ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// 邮箱与头像自动获取：每次点进账号（切换/页面加载完成）且已登录时重新读取。
+    /// 路径顺序：1) 主页面扫描邮箱+头像；2) 邮箱未识别时同会话 fetch Meta 账号中心
+    /// （跨域多半被 CORS 挡）；3) 邮箱或头像仍为空时隐藏 WebView 加载账号中心页面扫描
+    /// （不显示、不自动点设置）。邮箱手动填写优先不覆盖，非手动每次进入更新；头像手动选择
+    /// 不覆盖。全都识别不到保留现值，不打扰用户。弹窗路径见 OnPopupProfileCandidates。
+    /// </summary>
+    private async Task TryAutoDetectProfileAsync(AccountWebHost host)
+    {
+        var id = host.AccountId;
+        if (closing || credentialTransferBusy || host.IsDisposed) return;
+        if (!sessions.IsCurrent(id, host) || !MuseUrlHelper.IsMusePage(host.CurrentUrl)) return;
+        if (store.FindById(id) == null || !emailProbeInFlight.Add(id)) return;
+        try
+        {
+            // SPA 账号信息可能晚于导航完成渲染，稍等再扫。
+            await Task.Delay(1200, lifetime.Token);
+            if (closing || host.IsDisposed || !sessions.IsRegistered(id, host)) return;
+            var account = store.FindById(id);
+            if (account == null) return;
+            var needAvatar = !account.AvatarManual;
+            var needEmail = !account.EmailManual;
+            var email = needEmail
+                ? EmailHelper.ExtractFirst(
+                    ParseEmailCandidates(await host.EvalEmailCandidatesAsync()))
+                : account.Email;
+            if (needEmail && email.Length > 0) ApplyDetectedEmail(id, email, "main");
+            var avatarDone = !needAvatar;
+            if (needAvatar)
+                avatarDone = await TryApplyDetectedAvatarAsync(
+                    host, await host.EvalAvatarCandidatesAsync(), "main");
+            if (email.Length > 0 && avatarDone) return;
+
+            if (needEmail && email.Length == 0)
+            {
+                email = EmailHelper.ExtractFirst(
+                    ParseEmailCandidates(await host.FetchAccountsCenterEmailCandidatesAsync()));
+                if (email.Length > 0) ApplyDetectedEmail(id, email, "fetch");
+            }
+
+            // 隐藏页加载成本较高：仅邮箱为空，或头像为空且非手动时走这条。
+            account = store.FindById(id);
+            if (account == null) return;
+            var avatarMissing = !account.AvatarManual && account.AvatarImage.Length == 0;
+            if ((account.EmailManual || account.Email.Length != 0) && !avatarMissing) return;
+            if (closing || host.IsDisposed || !sessions.IsRegistered(id, host)) return;
+            var (emailRaw, avatarRaw) =
+                await host.EvalAccountsCenterProfileCandidatesAsync(lifetime.Token);
+            email = EmailHelper.ExtractFirst(ParseEmailCandidates(emailRaw));
+            if (!account.EmailManual && email.Length > 0)
+                ApplyDetectedEmail(id, email, "accountscenter");
+            if (avatarMissing)
+                await TryApplyDetectedAvatarAsync(host, avatarRaw, "accountscenter");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.I("MuseAuth", $"profile probe unavailable id={id} type={ex.GetType().Name}"); }
+        finally { emailProbeInFlight.Remove(id); }
+    }
+
+    /// <summary>弹窗（Meta 账号中心/muse.ai）扫描回填邮箱与头像；未登录账号不回填。</summary>
+    private void OnPopupProfileCandidates(AccountWebHost host, string emailRaw, string avatarRaw)
+    {
+        if (closing || credentialTransferBusy) return;
+        var account = store.FindById(host.AccountId);
+        if (account == null || !account.Logged) return;
+        var email = EmailHelper.ExtractFirst(ParseEmailCandidates(emailRaw));
+        if (email.Length > 0) ApplyDetectedEmail(host.AccountId, email, "popup");
+        if (!account.AvatarManual)
+            _ = TryApplyDetectedAvatarAsync(host, avatarRaw, "popup");
+    }
+
+    /// <summary>
+    /// 头像候选回填：取最高分候选，在页面上下文取图（带会话、限大小/类型），
+    /// 裁方存为账号头像。手动头像不覆盖；识别/取图失败静默保留色块缩写。
+    /// 返回是否已处理完（无需再走隐藏页）：无候选或取图失败返回 false。
+    /// </summary>
+    private async Task<bool> TryApplyDetectedAvatarAsync(
+        AccountWebHost host, string? avatarRaw, string source)
+    {
+        var id = host.AccountId;
+        var candidate = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
+        if (candidate == null) return false;
+        if (!avatarApplyInFlight.Add(id)) return true;
+        try
+        {
+            var account = store.FindById(id);
+            if (account == null || account.AvatarManual) return true;
+            var raw = await host.FetchAvatarImageAsync(candidate.Url);
+            var bytes = ParseAvatarImageBytes(raw);
+            if (!AvatarHelper.IsAcceptableImage(bytes)) return false;
+            var path = AvatarStore.ImportBytes(avatarDirectory, id, bytes!);
+            if (store.TrySetDetectedAvatar(id, path, out var previous))
+            {
+                Log.I("MuseAuth",
+                    $"avatar auto-detected id={id} source={source} domain={AvatarHelper.DomainOf(candidate.Url)}");
+                DeleteOldAutoAvatar(previous, path);
+                if (editId < 0 && confirmDelId < 0) RenderAccounts();
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseAuth", $"avatar apply failed id={id} type={ex.GetType().Name}");
+            return false;
+        }
+        finally { avatarApplyInFlight.Remove(id); }
+    }
+
+    /// <summary>解析取图脚本返回的 {t,b} JSON 为图片字节；无效返回 null。</summary>
+    private static byte[]? ParseAvatarImageBytes(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+            if (!doc.RootElement.TryGetProperty("b", out var b)
+                || b.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+            var base64 = b.GetString() ?? "";
+            if (base64.Length == 0 || base64.Length > (AvatarHelper.MaxImageBytes + 2) / 3 * 4 + 4)
+                return null;
+            return Convert.FromBase64String(base64);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>只清理本应用生成的旧自动头像文件（头像目录内 -auto- 命名），不动手动/外部文件。</summary>
+    private void DeleteOldAutoAvatar(string previous, string current)
+    {
+        try
+        {
+            if (previous.Length == 0
+                || string.Equals(previous, current, StringComparison.OrdinalIgnoreCase)) return;
+            var full = Path.GetFullPath(previous);
+            var dir = Path.GetFullPath(avatarDirectory);
+            if (!full.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || !Path.GetFileName(full).Contains("-auto-", StringComparison.Ordinal)) return;
+            if (File.Exists(full)) File.Delete(full);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void ApplyDetectedEmail(long id, string email, string source)
+    {
+        try
+        {
+            if (store.TrySetDetectedEmail(id, email))
+            {
+                Log.I("MuseAuth",
+                    $"email auto-detected id={id} source={source} domain={EmailHelper.DomainOf(email)}");
+                if (editId < 0 && confirmDelId < 0) RenderAccounts();
+            }
+        }
+        catch (Exception ex) { Log.I("MuseAuth", $"email apply failed id={id} type={ex.GetType().Name}"); }
+    }
+
+    /// <summary>ExecuteScript 返回 JSON 编码结果：先解外层字符串，再解析候选数组。</summary>
+    private static List<string> ParseEmailCandidates(string? raw)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(raw)) return result;
+        try
+        {
+            using var outer = System.Text.Json.JsonDocument.Parse(raw);
+            var json = outer.RootElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? outer.RootElement.GetString() ?? "[]" : raw;
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return result;
+            foreach (var item in doc.RootElement.EnumerateArray())
+                if (item.ValueKind == System.Text.Json.JsonValueKind.String)
+                    result.Add(item.GetString() ?? "");
+        }
+        catch (System.Text.Json.JsonException) { }
+        return result;
     }
 
     private void UpdateLogged(long id, bool? logged)
@@ -1305,8 +1296,7 @@ public partial class MainWindow : Window
         var account = store.FindById(id);
         if (account == null || account.Logged == logged) return;
         store.SetLogged(id, logged.Value);
-        if (editId < 0 && confirmDelId < 0 && string.IsNullOrEmpty(editPoolId)) RenderAccounts();
-        SyncCurrentHostPoolHistory();
+        if (editId < 0 && confirmDelId < 0) RenderAccounts();
     }
 
     private async void ProbeNonAliveSoon()
@@ -1325,8 +1315,12 @@ public partial class MainWindow : Window
                     if (closing || credentialTransferBusy) return;
                     if (hosts.TryGetValue(account.Id, out var host)) { await ProbeAliveAsync(host); continue; }
                     var names = await Task.Run(() => CookieProbe.ProbeCookieNamesOnDisk(ProfilePath(account.Id)));
-                    if (!sessions.Snapshot().ContainsKey(account.Id))
-                        UpdateLogged(account.Id, names == null ? null : CookieProbe.IsLogged(names));
+                    if (!sessions.Snapshot().ContainsKey(account.Id) && names != null)
+                    {
+                        var logged = CookieProbe.IsLogged(names);
+                        UpdateLogged(account.Id, logged);
+                        if (!logged) ClearEmailWhenLoggedOut(account.Id);
+                    }
                 }
             } while (probeDiskDirty && !closing);
         }
@@ -1375,28 +1369,17 @@ public partial class MainWindow : Window
         if (store == null || closing || draggingAccountId != null) return;
         RailAvatars.Children.Clear();
         AccountList.Children.Clear();
-        var query = SearchInput.Text.Trim();
         var accounts = store.All();
-        var shown = 0;
-        var pooledIds = RenderMergedPoolsInSidebar(query, accounts, ref shown);
-        foreach (var account in accounts)
+        for (var index = 0; index < accounts.Count; index++)
         {
-            if (pooledIds.Contains(account.Id)) continue;
-            if (!Matches(account, query)) continue;
-            shown++;
-            RailAvatars.Children.Add(MakeRailAvatar(account));
-            AccountList.Children.Add(MakeDrawerRow(account));
+            RailAvatars.Children.Add(MakeRailAvatar(accounts[index], index));
+            AccountList.Children.Add(MakeDrawerRow(accounts[index], index));
         }
         AccCount.Text = string.Format(Strings.AccountsCountFmt, accounts.Count);
         EmptyState.Visibility = accounts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        DrawerEmpty.Visibility = query.Length > 0 && shown == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static bool Matches(Account account, string query)
-        => query.Length == 0 || account.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-            || account.Tags.Any(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase));
-
-    private FrameworkElement MakeRailAvatar(Account account)
+    private FrameworkElement MakeRailAvatar(Account account, int index)
     {
         var active = account.Id == store.GetCurrentId();
         var container = new Grid { Width = 56, Height = 46, Margin = new Thickness(0, 2, 0, 2), Cursor = Cursors.Hand, ToolTip = account.Name };
@@ -1409,7 +1392,7 @@ public partial class MainWindow : Window
                 Width = 3.5,
                 Height = 24,
                 CornerRadius = new CornerRadius(2),
-                Background = palette.Accent,
+                Background = sbAccent,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(1.5, 0, 0, 0),
@@ -1422,11 +1405,11 @@ public partial class MainWindow : Window
             Width = 42,
             Height = 42,
             CornerRadius = new CornerRadius(13),
-            BorderBrush = active ? palette.Accent : Brushes.Transparent,
+            BorderBrush = active ? sbAccent : Brushes.Transparent,
             BorderThickness = new Thickness(active ? 2 : 0),
             Padding = new Thickness(active ? 1.5 : 2),
-            Background = active ? palette.RowActiveBg : Brushes.Transparent,
-            Child = AvatarStore.MakeAvatarTile(36, account.Avatar, account.AvatarImage, palette),
+            Background = active ? sbRowActiveBg : Brushes.Transparent,
+            Child = AvatarStore.MakeAvatarTile(36, account.Avatar, account.AvatarImage, palette, account.Color, index),
         });
         avatarHost.Children.Add(new Border
         {
@@ -1436,7 +1419,7 @@ public partial class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
             Background = account.Logged ? palette.StatusLogged : palette.StatusOffline,
-            BorderBrush = palette.RailBg,
+            BorderBrush = Brushes.White,
             BorderThickness = new Thickness(1.8),
         });
         container.Children.Add(avatarHost);
@@ -1445,15 +1428,18 @@ public partial class MainWindow : Window
         return container;
     }
 
-    private FrameworkElement MakeDrawerRow(Account account)
+    private FrameworkElement MakeDrawerRow(Account account, int index = -1)
     {
         var active = account.Id == store.GetCurrentId();
+        // 当前行白底+蓝描边，行内文字深色；非当前行半透明白，文字随侧栏背景深浅。
+        var rowFg = active ? Appearance.Solid("#1D1D1F") : sbForeground;
+        var rowMuted = active ? Appearance.Solid("#6E6E73") : sbMuted;
         var row = new Border
         {
-            Background = active ? palette.RowActiveBg : palette.RowBg,
-            BorderBrush = active ? palette.Accent : Brushes.Transparent,
+            Background = active ? sbRowActiveBg : sbRowBg,
+            BorderBrush = active ? sbAccent : Brushes.Transparent,
             BorderThickness = new Thickness(active ? 1.5 : 1),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(16),
             Padding = new Thickness(10, 9, 10, 9),
             Margin = new Thickness(0, 0, 0, 5),
             Cursor = Cursors.Hand,
@@ -1468,7 +1454,7 @@ public partial class MainWindow : Window
             dock.Children.Add(new TextBlock
             {
                 Text = string.Format(Strings.ConfirmDeleteFmt, account.Name),
-                Foreground = palette.Foreground,
+                Foreground = rowFg,
                 FontSize = 12.5,
                 LineHeight = 20,
                 TextWrapping = TextWrapping.Wrap,
@@ -1478,20 +1464,20 @@ public partial class MainWindow : Window
         }
         if (editId == account.Id)
         {
-            dock.Children.Add(MakeIconBtn("\uE711", Strings.BtnCancel, () => { editId = -1; RenderAccounts(); }));
-            dock.Children.Add(MakeIconBtn("\uE73E", Strings.CdRename, () =>
+            dock.Children.Add(MakeIconBtn("x", Strings.BtnCancel, () => { editId = -1; RenderAccounts(); }));
+            dock.Children.Add(MakeIconBtn("check", Strings.CdRename, () =>
             {
                 if (renameInput != null) CommitRename(account.Id, renameInput);
             }));
-            dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette));
+            dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette, account.Color, index));
             var input = new TextBox
             {
                 Text = account.Name,
-                Foreground = palette.Foreground,
-                CaretBrush = palette.Foreground,
+                Foreground = rowFg,
+                CaretBrush = rowFg,
                 FontSize = 13.5,
-                Background = palette.InputBg,
-                BorderBrush = palette.Accent,
+                Background = active ? Appearance.Solid("#F5F5F7") : sbButtonBg,
+                BorderBrush = sbAccent,
                 Padding = new Thickness(8, 6, 8, 6),
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalContentAlignment = VerticalAlignment.Center,
@@ -1507,27 +1493,31 @@ public partial class MainWindow : Window
             return row;
         }
         Button? btnMore = null;
-        btnMore = MakeIconBtn("\uE712", Strings.CdMoreActions, () => OpenContextMenuAt(btnMore!, MakeAccountContextMenu(account)));
+        btnMore = MakeIconBtn("ellipsis", Strings.CdMoreActions, () => OpenContextMenuAt(btnMore!, MakeAccountContextMenu(account)));
         dock.Children.Add(btnMore);
-        dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette));
+        dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette, account.Color, index));
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
         info.Children.Add(new TextBlock
         {
             Text = account.Name,
-            Foreground = palette.Foreground,
+            Foreground = rowFg,
             FontSize = 14,
             FontWeight = FontWeights.Bold,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
         var status = new TextBlock
         {
-            Foreground = palette.MutedText,
+            Foreground = rowMuted,
             FontSize = 11.5,
             Margin = new Thickness(0, 3, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         status.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = account.Logged ? palette.StatusLogged : palette.StatusOffline });
-        status.Inlines.Add(account.Logged ? Strings.StatusLogged : Strings.StatusNotLogged);
+        status.Inlines.Add(!account.Logged ? Strings.StatusNotLogged
+            : account.Email.Length > 0 ? account.Email : Strings.StatusEmailMissing);
+        if (!string.IsNullOrWhiteSpace(account.Role))
+            status.Inlines.Add(" · " + account.Role);
+        status.ToolTip = account.Logged && account.Email.Length > 0 ? account.Email : null;
         info.Children.Add(status);
         dock.Children.Add(info);
         AttachAccountOrderHandlers(row, account);
@@ -1557,11 +1547,11 @@ public partial class MainWindow : Window
     private ContextMenu MakeAccountContextMenu(Account account)
     {
         var menu = new ContextMenu();
-        var cfg = new MenuItem { Header = Strings.CdConfig };
+        var cfg = new MenuItem { Header = Strings.CdConfig, Icon = LucideIcons.Create("settings", 16, palette.SecondaryText) };
         cfg.Click += (_, _) => _ = OpenConfigAsync(account.Id);
         menu.Items.Add(cfg);
 
-        var rename = new MenuItem { Header = Strings.CdRename };
+        var rename = new MenuItem { Header = Strings.CdRename, Icon = LucideIcons.Create("pencil", 16, palette.SecondaryText) };
         rename.Click += (_, _) =>
         {
             OpenDrawer();
@@ -1573,7 +1563,13 @@ public partial class MainWindow : Window
 
         menu.Items.Add(new Separator());
 
-        var delete = new MenuItem { Header = Strings.CdDelete };
+        var danger = Appearance.Solid("#FF3B30");
+        var delete = new MenuItem
+        {
+            Header = Strings.CdDelete,
+            Foreground = danger,
+            Icon = LucideIcons.Create("trash-2", 16, danger),
+        };
         delete.Click += (_, _) =>
         {
             OpenDrawer();
@@ -1596,14 +1592,14 @@ public partial class MainWindow : Window
     }
 
     private Brush AccentBrush => palette.Accent;
-    private Button MakeIconBtn(string glyph, string tooltip, Action onClick)
+    private Button MakeIconBtn(string icon, string tooltip, Action onClick)
     {
         var button = new Button
         {
             Style = (Style)Resources["IconButtonSm"],
-            Background = palette.ButtonBg,
+            Background = sbButtonBg,
             ToolTip = tooltip,
-            Content = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Foreground = palette.SecondaryText },
+            Content = LucideIcons.Create(icon, 16, sbSecondary),
             Margin = new Thickness(5, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -1618,11 +1614,11 @@ public partial class MainWindow : Window
         {
             Content = text,
             FontSize = 12,
-            Foreground = danger ? Brushes.White : palette.Foreground,
+            Foreground = danger ? Brushes.White : sbForeground,
             Padding = new Thickness(10, 6, 10, 6),
             Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = danger ? Brushes.IndianRed : palette.ButtonBg,
+            Background = danger ? Appearance.Solid("#FF3B30") : sbButtonBg,
             Template = (ControlTemplate)Resources["PillTemplate"],
         };
         DockPanel.SetDock(button, Dock.Right);
@@ -1637,7 +1633,9 @@ public partial class MainWindow : Window
         if (account == null) return;
         try
         {
-            var window = new AccountConfigWindow(account, updated => store.Update(updated), avatarDirectory, palette) { Owner = this };
+            var index = store.All().ToList().FindIndex(a => a.Id == account.Id);
+            var window = new AccountConfigWindow(account, updated => store.Update(updated), avatarDirectory, palette,
+                accountIndex: Math.Max(0, index)) { Owner = this };
             window.ShowDialog();
             RenderAccounts();
             if (!window.Saved || !window.ProxyChanged) return;
@@ -1661,14 +1659,22 @@ public partial class MainWindow : Window
         if (fullscreen || closing) return;
         sidebarHidden = false;
         drawerAutoCollapsed = false;
-        if (manual) drawerManuallyExpanded = true;
+        if (manual)
+        {
+            drawerManuallyExpanded = true;
+            try { store.SetSidebarExpanded(true); } catch (Exception) { }
+        }
         UpdateSidebarLayout();
     }
 
     private void CloseDrawer(bool manual = true)
     {
         if (fullscreen || sidebarHidden) return;
-        if (manual) drawerManuallyExpanded = false;
+        if (manual)
+        {
+            drawerManuallyExpanded = false;
+            try { store.SetSidebarExpanded(false); } catch (Exception) { }
+        }
         drawerAutoCollapsed = !manual;
         UpdateSidebarLayout();
     }
@@ -1678,6 +1684,7 @@ public partial class MainWindow : Window
         if (fullscreen || closing) return;
         sidebarHidden = true;
         drawerManuallyExpanded = false;
+        try { store.SetSidebarExpanded(false); } catch (Exception) { }
         UpdateSidebarLayout();
     }
 
@@ -1707,7 +1714,6 @@ public partial class MainWindow : Window
     private void OnHideSidebarClick(object sender, RoutedEventArgs e) => HideSidebar();
     private async void OnAddAccountClick(object sender, RoutedEventArgs e) => await AddAccountAsync();
     private void OnFullscreenClick(object sender, RoutedEventArgs e) => SetFullscreen(!fullscreen);
-    private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => RenderAccounts();
     private async void OnRetryClick(object sender, RoutedEventArgs e)
     {
         var id = store.GetCurrentId();
@@ -1725,6 +1731,17 @@ public partial class MainWindow : Window
             e.Handled = true;
         }
         else if (key == Key.F11) { SetFullscreen(!fullscreen); e.Handled = true; }
+        else if (e.KeyboardDevice.Modifiers == ModifierKeys.Control
+            && key is >= Key.D1 and <= Key.D6)
+        {
+            var accounts = store.All();
+            var index = key - Key.D1;
+            if (index < accounts.Count)
+            {
+                e.Handled = true;
+                _ = SwitchTo(accounts[index].Id, animate: true);
+            }
+        }
         else if (key == Key.Escape)
         {
             if (editId > 0) { editId = -1; RenderAccounts(); e.Handled = true; }

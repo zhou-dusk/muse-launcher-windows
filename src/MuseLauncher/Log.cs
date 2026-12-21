@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace MuseLauncher;
 
@@ -55,9 +56,24 @@ public static class Log
         }
     }
 
+    // 日志脱敏：URL 账密、password/token/cookie/secret 等键值一律打码，
+    // 防止代理密码、登录 Cookie、令牌经异常信息或 URL 写入日志文件。
+    private static readonly Regex UrlUserInfo = new(@"(://)[^/@\s:]+:[^/@\s]+@", RegexOptions.Compiled);
+    private static readonly Regex SecretKeyValue = new(
+        @"(?i)\b(password|passwd|pwd|token|cookie|secret|authorization|api[_-]?key)\b\s*[:=]\s*[^\s,;']+",
+        RegexOptions.Compiled);
+
+    internal static string Redact(string msg)
+    {
+        if (string.IsNullOrEmpty(msg)) return msg;
+        msg = UrlUserInfo.Replace(msg, "$1***:***@");
+        msg = SecretKeyValue.Replace(msg, "$1=***");
+        return msg;
+    }
+
     public static void I(string tag, string msg)
     {
-        var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{tag}] {msg}";
+        var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{tag}] {Redact(msg)}";
         System.Diagnostics.Debug.WriteLine(line);
         try
         {

@@ -28,30 +28,6 @@ public static class Strings
 
     public static string F(string key, params object[] args) => string.Format(T(key), args);
 
-    public static string AutoApproveLevelShortName(int level) => AutoApproveHelper.ClampLevel(level) switch
-    {
-        AutoApproveHelper.LevelForeground => T(nameof(GsAutoApproveShortL1)),
-        AutoApproveHelper.LevelMultiAccount => T(nameof(GsAutoApproveShortL2)),
-        AutoApproveHelper.LevelFullBackground => T(nameof(GsAutoApproveShortL3)),
-        _ => T(nameof(GsAutoApproveShortL0)),
-    };
-
-    public static string LocalizeTaskText(string? raw)
-    {
-        if (string.IsNullOrEmpty(raw)) return "";
-        return raw switch
-        {
-            "新对话任务" => T(nameof(TaskDefaultTitleNew)),
-            "重新生成任务" => T(nameof(TaskDefaultTitleRegen)),
-            "等待审批" => T(nameof(TaskDefaultTitleWaiting)),
-            "正在生成回复…" => T(nameof(TaskDefaultSummaryGenerating)),
-            "等待审核确认" => T(nameof(TaskDefaultSummaryWaiting)),
-            "回复已完成" => T(nameof(TaskDefaultSummaryDone)),
-            "页面已休眠回收，点击查看最新状态" => T(nameof(TaskDefaultSummaryEvicted)),
-            _ => raw,
-        };
-    }
-
     // ===== 基础 / 主界面 =====
     public static string AppName => T(nameof(AppName));
     public static string DrawerTitle => T(nameof(DrawerTitle));
@@ -60,8 +36,8 @@ public static class Strings
     public static string AddAccountSub => T(nameof(AddAccountSub));
     public static string DrawerFootnote => T(nameof(DrawerFootnote));
     public static string DrawerFootnoteShort => T(nameof(DrawerFootnoteShort));
-    public static string StatusLogged => T(nameof(StatusLogged));
     public static string StatusNotLogged => T(nameof(StatusNotLogged));
+    public static string StatusEmailMissing => T(nameof(StatusEmailMissing));
     public static string EmptyTitle => T(nameof(EmptyTitle));
     public static string EmptySub => T(nameof(EmptySub));
     public static string EmptyAdd => T(nameof(EmptyAdd));
@@ -258,6 +234,11 @@ public static class Strings
     public static string GsThemeSubLight => T(nameof(GsThemeSubLight));
     public static string GsThemeBtnToLight => T(nameof(GsThemeBtnToLight));
     public static string GsThemeBtnToDark => T(nameof(GsThemeBtnToDark));
+    public static string GsBackgroundTitle => T(nameof(GsBackgroundTitle));
+    public static string GsBackgroundSub => T(nameof(GsBackgroundSub));
+    public static string GsBackgroundPickImage => T(nameof(GsBackgroundPickImage));
+    public static string GsBackgroundReset => T(nameof(GsBackgroundReset));
+    public static string GsBackgroundImage => T(nameof(GsBackgroundImage));
     public static string GsLangTitle => T(nameof(GsLangTitle));
     public static string GsLangSubSystem => T(nameof(GsLangSubSystem));
     public static string GsLangSubZh => T(nameof(GsLangSubZh));
@@ -293,6 +274,11 @@ public static class Strings
     public static string GsCredentialsTitle => T(nameof(GsCredentialsTitle));
     public static string GsCredentialsSub => T(nameof(GsCredentialsSub));
     public static string GsCredentialsBtn => T(nameof(GsCredentialsBtn));
+    public static string GsDiagnosticsTitle => T(nameof(GsDiagnosticsTitle));
+    public static string GsDiagnosticsSub => T(nameof(GsDiagnosticsSub));
+    public static string GsDiagnosticsBtn => T(nameof(GsDiagnosticsBtn));
+    public static string GsDiagnosticsDoneFmt => T(nameof(GsDiagnosticsDoneFmt));
+    public static string GsDiagnosticsFailed => T(nameof(GsDiagnosticsFailed));
     public static string GsUpdateTitle => T(nameof(GsUpdateTitle));
     public static string GsUpdateSubHasUpdateFmt => T(nameof(GsUpdateSubHasUpdateFmt));
     public static string GsUpdateSubCurrentFmt => T(nameof(GsUpdateSubCurrentFmt));
@@ -348,7 +334,10 @@ public static class Strings
 
     // 账号配置页
     public static string ConfigTitle => T(nameof(ConfigTitle));
+    public static string ConfigTitleNew => T(nameof(ConfigTitleNew));
     public static string ConfigAvatar => T(nameof(ConfigAvatar));
+    public static string ConfigColor => T(nameof(ConfigColor));
+    public static string ConfigColorAuto => T(nameof(ConfigColorAuto));
     public static string ConfigAvatarPick => T(nameof(ConfigAvatarPick));
     public static string ConfigAvatarReset => T(nameof(ConfigAvatarReset));
     public static string ConfigAvatarHint => T(nameof(ConfigAvatarHint));
@@ -383,6 +372,12 @@ public static class Strings
     public static string ConfigProxyEmpty => T(nameof(ConfigProxyEmpty));
     public static string ConfigProxySocksReachable => T(nameof(ConfigProxySocksReachable));
     public static string ConfigProxySocksUnreachable => T(nameof(ConfigProxySocksUnreachable));
+    public static string ConfigRole => T(nameof(ConfigRole));
+    public static string ConfigRoleHint => T(nameof(ConfigRoleHint));
+    public static string ConfigEmail => T(nameof(ConfigEmail));
+    public static string ConfigEmailHint => T(nameof(ConfigEmailHint));
+    public static string ConfigEmailAutoRestore => T(nameof(ConfigEmailAutoRestore));
+    public static string ConfigEmailInvalid => T(nameof(ConfigEmailInvalid));
     public static string ConfigTags => T(nameof(ConfigTags));
     public static string ConfigTagsHint => T(nameof(ConfigTagsHint));
     public static string ConfigTagsNote => T(nameof(ConfigTagsNote));
@@ -439,6 +434,43 @@ public static class Strings
     public static string CredImportNeedRelogin => T(nameof(CredImportNeedRelogin));
     public static string CredImportVerifyOthers => T(nameof(CredImportVerifyOthers));
     public static string CredAvatarInvalidInArchive => T(nameof(CredAvatarInvalidInArchive));
+    public static string CredModeExport2 => T(nameof(CredModeExport2));
+    public static string CredModeImport2 => T(nameof(CredModeImport2));
+    public static string CredExportType => T(nameof(CredExportType));
+    public static string CredTypeFull => T(nameof(CredTypeFull));
+    public static string CredTypeFullSub => T(nameof(CredTypeFullSub));
+    public static string CredTypeConfig => T(nameof(CredTypeConfig));
+    public static string CredTypeConfigSub => T(nameof(CredTypeConfigSub));
+    public static string CredSelectAccountsFmt => T(nameof(CredSelectAccountsFmt));
+    public static string CredIncludeSettings => T(nameof(CredIncludeSettings));
+    public static string CredIncludeSettingsSub => T(nameof(CredIncludeSettingsSub));
+    public static string CredErrNoSelection => T(nameof(CredErrNoSelection));
+    public static string CredExportConfigDoneFmt => T(nameof(CredExportConfigDoneFmt));
+    public static string CredDropHint => T(nameof(CredDropHint));
+    public static string CredDropSub => T(nameof(CredDropSub));
+    public static string CredPreviewFmt => T(nameof(CredPreviewFmt));
+    public static string CredPreviewEmpty => T(nameof(CredPreviewEmpty));
+    public static string CredHasLogin => T(nameof(CredHasLogin));
+    public static string CredNoLogin => T(nameof(CredNoLogin));
+    public static string CredConflict => T(nameof(CredConflict));
+    public static string CredNewAccount => T(nameof(CredNewAccount));
+    public static string CredConflictMode => T(nameof(CredConflictMode));
+    public static string CredConflictAppend => T(nameof(CredConflictAppend));
+    public static string CredConflictOverwrite => T(nameof(CredConflictOverwrite));
+    public static string CredConflictSkip => T(nameof(CredConflictSkip));
+    public static string CredBackupBefore => T(nameof(CredBackupBefore));
+    public static string CredBackupBeforeSub => T(nameof(CredBackupBeforeSub));
+    public static string CredLoadPreview => T(nameof(CredLoadPreview));
+    public static string CredStartImport => T(nameof(CredStartImport));
+    public static string CredErrNoPreview => T(nameof(CredErrNoPreview));
+    public static string CredErrUnsupportedFile => T(nameof(CredErrUnsupportedFile));
+    public static string CredImportSummaryFmt => T(nameof(CredImportSummaryFmt));
+    public static string CredBackupDoneFmt => T(nameof(CredBackupDoneFmt));
+    public static string CredSettingsApplied => T(nameof(CredSettingsApplied));
+    public static string CredDialogFilterAll => T(nameof(CredDialogFilterAll));
+    public static string CredDialogExportConfigTitle => T(nameof(CredDialogExportConfigTitle));
+    public static string CredDialogFilterConfig => T(nameof(CredDialogFilterConfig));
+    public static string CdGlobalSettings => T(nameof(CdGlobalSettings));
 
     // 在线更新弹窗
     public static string UpdateTitle => T(nameof(UpdateTitle));
@@ -588,8 +620,8 @@ public static class Strings
         [nameof(AddAccountSub)] = "新开一个独立无痕的 muse.ai 页面",
         [nameof(DrawerFootnote)] = "每个账号使用完全隔离的存储环境，登录后状态持久保留，账号之间互不串数据。",
         [nameof(DrawerFootnoteShort)] = "各账号独立隔离存储",
-        [nameof(StatusLogged)] = "已登录 · 独立环境",
-        [nameof(StatusNotLogged)] = "未登录 · 无痕环境",
+        [nameof(StatusNotLogged)] = "未登录",
+        [nameof(StatusEmailMissing)] = "邮箱未填写",
         [nameof(EmptyTitle)] = "还没有 Muse 账号",
         [nameof(EmptySub)] = "每个账号都是一个完全隔离的无痕环境",
         [nameof(EmptyAdd)] = "添加第一个 Muse 账号",
@@ -667,6 +699,11 @@ public static class Strings
         [nameof(GsThemeSubLight)] = "当前：日间模式（实时同步 muse.ai 网页）",
         [nameof(GsThemeBtnToLight)] = "切到日间",
         [nameof(GsThemeBtnToDark)] = "切到夜间",
+        [nameof(GsBackgroundTitle)] = "侧栏背景",
+        [nameof(GsBackgroundSub)] = "渐变 / 纯色 / 自选图片，重启保持",
+        [nameof(GsBackgroundPickImage)] = "选择背景图片…",
+        [nameof(GsBackgroundReset)] = "恢复默认",
+        [nameof(GsBackgroundImage)] = "背景图片",
         [nameof(GsLangTitle)] = "界面语言",
         [nameof(GsLangSubSystem)] = "当前：跟随系统",
         [nameof(GsLangSubZh)] = "当前：简体中文",
@@ -702,6 +739,11 @@ public static class Strings
         [nameof(GsCredentialsTitle)] = "加密凭证导入 / 导出",
         [nameof(GsCredentialsSub)] = "使用 AES-256-GCM 加密迁移账号资料、代理与登录 Cookie",
         [nameof(GsCredentialsBtn)] = "打开迁移工具",
+        [nameof(GsDiagnosticsTitle)] = "诊断日志",
+        [nameof(GsDiagnosticsSub)] = "打包脱敏日志与版本信息为 zip，用于排查问题",
+        [nameof(GsDiagnosticsBtn)] = "导出诊断包",
+        [nameof(GsDiagnosticsDoneFmt)] = "诊断包已导出：{0}",
+        [nameof(GsDiagnosticsFailed)] = "诊断包导出失败",
         [nameof(GsUpdateTitle)] = "版本与在线更新",
         [nameof(GsUpdateSubHasUpdateFmt)] = "当前 v{0} · 发现新版本可更新",
         [nameof(GsUpdateSubCurrentFmt)] = "当前版本 v{0}（自动复用账号代理）",
@@ -755,10 +797,13 @@ public static class Strings
         [nameof(ToastConfigRebuildFailed)] = "配置或环境重建失败，请重试",
 
         [nameof(ConfigTitle)] = "账号配置",
+        [nameof(ConfigTitleNew)] = "新增账号",
         [nameof(ConfigAvatar)] = "头像",
+        [nameof(ConfigColor)] = "头像颜色",
+        [nameof(ConfigColorAuto)] = "自动（按顺序配色）",
         [nameof(ConfigAvatarPick)] = "选择图片",
-        [nameof(ConfigAvatarReset)] = "恢复默认",
-        [nameof(ConfigAvatarHint)] = "1-2 个字符/Emoji，或选择 PNG/JPG/BMP/GIF 图片",
+        [nameof(ConfigAvatarReset)] = "恢复自动头像",
+        [nameof(ConfigAvatarHint)] = "登录后自动读取头像；也可手动选择图片（手动优先），或填 1-2 个字符/Emoji",
         [nameof(ConfigAvatarDialogTitle)] = "选择账号头像",
         [nameof(ConfigAvatarDialogFilter)] = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件|*.*",
         [nameof(ConfigAvatarInvalidType)] = "请选择 PNG、JPG、BMP 或 GIF 图片",
@@ -790,6 +835,12 @@ public static class Strings
         [nameof(ConfigProxyEmpty)] = "请先填写代理地址",
         [nameof(ConfigProxySocksReachable)] = "端口可达（未验证代理协议）",
         [nameof(ConfigProxySocksUnreachable)] = "无法连上 SOCKS 端口",
+        [nameof(ConfigRole)] = "角色 / 分组",
+        [nameof(ConfigRoleHint)] = "如：主力、实验、视频（显示在账号列表，可搜索）",
+        [nameof(ConfigEmail)] = "登录邮箱",
+        [nameof(ConfigEmailHint)] = "显示在账号列表；手动填写后自动识别不再覆盖，点「恢复自动读取」后下次进入账号自动识别",
+        [nameof(ConfigEmailAutoRestore)] = "恢复自动读取",
+        [nameof(ConfigEmailInvalid)] = "邮箱格式不正确，请检查或清空后自动获取。",
         [nameof(ConfigTags)] = "标签",
         [nameof(ConfigTagsHint)] = "用逗号分隔，如：电商, 主力, 测试",
         [nameof(ConfigTagsNote)] = "标签用于侧栏搜索过滤，每个最多 8 个字符。",
@@ -845,6 +896,43 @@ public static class Strings
         [nameof(CredImportNeedRelogin)] = "\n以下账号需要重新登录：",
         [nameof(CredImportVerifyOthers)] = "\n其他账号的 Cookie 是否仍有效，请打开 Muse 后确认。",
         [nameof(CredAvatarInvalidInArchive)] = "凭证包中有无法读取的头像图片",
+        [nameof(CredModeExport2)] = "导出",
+        [nameof(CredModeImport2)] = "导入",
+        [nameof(CredExportType)] = "导出类型",
+        [nameof(CredTypeFull)] = "完整迁移包 .musecred",
+        [nameof(CredTypeFullSub)] = "含登录 Cookie 与代理密码，加密保存，换机免重新登录",
+        [nameof(CredTypeConfig)] = "仅账号配置 .json",
+        [nameof(CredTypeConfigSub)] = "名称/角色/标签/顺序/头像，不含登录态与代理密码，可分享备份",
+        [nameof(CredSelectAccountsFmt)] = "选择账号（{0}/{1}）",
+        [nameof(CredIncludeSettings)] = "同时导出全局设置",
+        [nameof(CredIncludeSettingsSub)] = "主题 / 语言 / 下载目录",
+        [nameof(CredErrNoSelection)] = "请至少勾选一个账号。",
+        [nameof(CredExportConfigDoneFmt)] = "已导出 {0} 个账号配置（不含登录态与代理密码）。",
+        [nameof(CredDropHint)] = "拖放文件到这里，或点击选择",
+        [nameof(CredDropSub)] = ".musecred / .json 均可",
+        [nameof(CredPreviewFmt)] = "导入预览 · {0}",
+        [nameof(CredPreviewEmpty)] = "选择或拖放文件后，这里显示导入预览",
+        [nameof(CredHasLogin)] = "含登录态",
+        [nameof(CredNoLogin)] = "无登录态",
+        [nameof(CredConflict)] = "本机已有同名",
+        [nameof(CredNewAccount)] = "新增",
+        [nameof(CredConflictMode)] = "冲突处理",
+        [nameof(CredConflictAppend)] = "追加为新账号",
+        [nameof(CredConflictOverwrite)] = "覆盖同名",
+        [nameof(CredConflictSkip)] = "跳过同名",
+        [nameof(CredBackupBefore)] = "导入前自动备份当前配置",
+        [nameof(CredBackupBeforeSub)] = "备份到程序目录 backups/",
+        [nameof(CredLoadPreview)] = "读取预览",
+        [nameof(CredStartImport)] = "开始导入",
+        [nameof(CredErrNoPreview)] = "请先选择文件并读取预览。",
+        [nameof(CredErrUnsupportedFile)] = "不支持的文件类型，请选择 .musecred 或 .json 文件。",
+        [nameof(CredImportSummaryFmt)] = "导入完成：新增 {0}，覆盖 {1}，跳过 {2}。",
+        [nameof(CredBackupDoneFmt)] = "\n已备份当前配置：{0}",
+        [nameof(CredSettingsApplied)] = "\n已应用文件中的全局设置（主题/语言/下载目录）。",
+        [nameof(CredDialogFilterAll)] = "账号导入文件|*.musecred;*.json|加密迁移包|*.musecred|账号配置|*.json",
+        [nameof(CredDialogExportConfigTitle)] = "导出账号配置",
+        [nameof(CredDialogFilterConfig)] = "账号配置|*.json",
+        [nameof(CdGlobalSettings)] = "全局设置",
 
         [nameof(UpdateTitle)] = "发现新版本",
         [nameof(UpdateTitleTagFmt)] = "发现新版本 {0}",
@@ -1105,8 +1193,8 @@ public static class Strings
         [nameof(AddAccountSub)] = "Open a new isolated private muse.ai session",
         [nameof(DrawerFootnote)] = "Each account uses a fully isolated storage environment. Sessions persist independently with no shared data.",
         [nameof(DrawerFootnoteShort)] = "Isolated storage per account",
-        [nameof(StatusLogged)] = "Signed in · Isolated",
-        [nameof(StatusNotLogged)] = "Not signed in · Private",
+        [nameof(StatusNotLogged)] = "Not signed in",
+        [nameof(StatusEmailMissing)] = "Email not set",
         [nameof(EmptyTitle)] = "No Muse accounts yet",
         [nameof(EmptySub)] = "Each account runs in a completely isolated private environment",
         [nameof(EmptyAdd)] = "Add your first Muse account",
@@ -1184,6 +1272,11 @@ public static class Strings
         [nameof(GsThemeSubLight)] = "Current: Light mode (synced with muse.ai)",
         [nameof(GsThemeBtnToLight)] = "Switch to Light",
         [nameof(GsThemeBtnToDark)] = "Switch to Dark",
+        [nameof(GsBackgroundTitle)] = "Sidebar Background",
+        [nameof(GsBackgroundSub)] = "Gradient / solid / your own image; kept after restart",
+        [nameof(GsBackgroundPickImage)] = "Choose background image…",
+        [nameof(GsBackgroundReset)] = "Reset to Default",
+        [nameof(GsBackgroundImage)] = "Background image",
         [nameof(GsLangTitle)] = "Language",
         [nameof(GsLangSubSystem)] = "Current: Follow system",
         [nameof(GsLangSubZh)] = "Current: 简体中文",
@@ -1219,6 +1312,11 @@ public static class Strings
         [nameof(GsCredentialsTitle)] = "Encrypted Credential Import / Export",
         [nameof(GsCredentialsSub)] = "Migrate account profiles, proxies, and sign-in cookies with AES-256-GCM encryption",
         [nameof(GsCredentialsBtn)] = "Open Tool",
+        [nameof(GsDiagnosticsTitle)] = "Diagnostics",
+        [nameof(GsDiagnosticsSub)] = "Export redacted logs and version info as a zip for troubleshooting",
+        [nameof(GsDiagnosticsBtn)] = "Export diagnostics",
+        [nameof(GsDiagnosticsDoneFmt)] = "Diagnostics exported: {0}",
+        [nameof(GsDiagnosticsFailed)] = "Diagnostics export failed",
         [nameof(GsUpdateTitle)] = "Version & Updates",
         [nameof(GsUpdateSubHasUpdateFmt)] = "Current v{0} · New update available",
         [nameof(GsUpdateSubCurrentFmt)] = "Current version v{0} (reuses account proxy)",
@@ -1272,10 +1370,13 @@ public static class Strings
         [nameof(ToastConfigRebuildFailed)] = "Failed to save settings or rebuild environment; please retry",
 
         [nameof(ConfigTitle)] = "Account Settings",
+        [nameof(ConfigTitleNew)] = "Add Account",
         [nameof(ConfigAvatar)] = "Avatar",
+        [nameof(ConfigColor)] = "Avatar Color",
+        [nameof(ConfigColorAuto)] = "Auto (by order)",
         [nameof(ConfigAvatarPick)] = "Choose Image",
-        [nameof(ConfigAvatarReset)] = "Reset",
-        [nameof(ConfigAvatarHint)] = "1–2 characters/Emoji, or choose a PNG/JPG/BMP/GIF image",
+        [nameof(ConfigAvatarReset)] = "Use auto avatar",
+        [nameof(ConfigAvatarHint)] = "Avatar is read automatically after sign-in; or pick an image manually (manual wins), or use 1–2 characters/Emoji",
         [nameof(ConfigAvatarDialogTitle)] = "Choose Account Avatar",
         [nameof(ConfigAvatarDialogFilter)] = "Image Files|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All Files|*.*",
         [nameof(ConfigAvatarInvalidType)] = "Please choose a PNG, JPG, BMP, or GIF image",
@@ -1307,6 +1408,12 @@ public static class Strings
         [nameof(ConfigProxyEmpty)] = "Please enter a proxy address first",
         [nameof(ConfigProxySocksReachable)] = "Port reachable (proxy protocol unverified)",
         [nameof(ConfigProxySocksUnreachable)] = "Cannot connect to SOCKS port",
+        [nameof(ConfigRole)] = "Role / Group",
+        [nameof(ConfigRoleHint)] = "e.g. Main, Lab, Video (shown in account list, searchable)",
+        [nameof(ConfigEmail)] = "Sign-in Email",
+        [nameof(ConfigEmailHint)] = "Shown in the account list. A manually entered email is never overwritten by auto-detection; use \"Auto-detect\" to clear it and re-detect on next entry.",
+        [nameof(ConfigEmailAutoRestore)] = "Auto-detect",
+        [nameof(ConfigEmailInvalid)] = "Invalid email format. Fix it, or clear it to auto-detect.",
         [nameof(ConfigTags)] = "Tags",
         [nameof(ConfigTagsHint)] = "Comma-separated, e.g. Work, Main, Test",
         [nameof(ConfigTagsNote)] = "Tags are used for sidebar search filtering, up to 8 characters each.",
@@ -1361,6 +1468,43 @@ public static class Strings
         [nameof(CredImportCookiesWritten)] = "\nCookies written; open Muse to verify whether sessions are still valid.",
         [nameof(CredImportNeedRelogin)] = "\nThese accounts require signing in again: ",
         [nameof(CredImportVerifyOthers)] = "\nOpen Muse to confirm whether other accounts' cookies are still valid.",
+        [nameof(CredModeExport2)] = "Export",
+        [nameof(CredModeImport2)] = "Import",
+        [nameof(CredExportType)] = "Export type",
+        [nameof(CredTypeFull)] = "Full migration package .musecred",
+        [nameof(CredTypeFullSub)] = "Includes sign-in cookies and proxy passwords, encrypted; no re-sign-in on new PC",
+        [nameof(CredTypeConfig)] = "Account config only .json",
+        [nameof(CredTypeConfigSub)] = "Name/role/tags/order/avatar; no sessions or proxy passwords; safe to share",
+        [nameof(CredSelectAccountsFmt)] = "Select accounts ({0}/{1})",
+        [nameof(CredIncludeSettings)] = "Also export global settings",
+        [nameof(CredIncludeSettingsSub)] = "Theme / language / download folder",
+        [nameof(CredErrNoSelection)] = "Select at least one account.",
+        [nameof(CredExportConfigDoneFmt)] = "Exported config for {0} account(s) (no sessions or proxy passwords).",
+        [nameof(CredDropHint)] = "Drop a file here, or click to choose",
+        [nameof(CredDropSub)] = ".musecred / .json supported",
+        [nameof(CredPreviewFmt)] = "Import preview · {0}",
+        [nameof(CredPreviewEmpty)] = "Choose or drop a file to preview the import",
+        [nameof(CredHasLogin)] = "with session",
+        [nameof(CredNoLogin)] = "no session",
+        [nameof(CredConflict)] = "name exists locally",
+        [nameof(CredNewAccount)] = "new",
+        [nameof(CredConflictMode)] = "On name conflict",
+        [nameof(CredConflictAppend)] = "Append as new",
+        [nameof(CredConflictOverwrite)] = "Overwrite same name",
+        [nameof(CredConflictSkip)] = "Skip same name",
+        [nameof(CredBackupBefore)] = "Back up current config before import",
+        [nameof(CredBackupBeforeSub)] = "Saved under backups/ next to the app",
+        [nameof(CredLoadPreview)] = "Load Preview",
+        [nameof(CredStartImport)] = "Start Import",
+        [nameof(CredErrNoPreview)] = "Choose a file and load the preview first.",
+        [nameof(CredErrUnsupportedFile)] = "Unsupported file type; choose a .musecred or .json file.",
+        [nameof(CredImportSummaryFmt)] = "Import done: {0} added, {1} overwritten, {2} skipped.",
+        [nameof(CredBackupDoneFmt)] = "\nCurrent config backed up: {0}",
+        [nameof(CredSettingsApplied)] = "\nGlobal settings from the file were applied (theme/language/download folder).",
+        [nameof(CredDialogFilterAll)] = "Account import files|*.musecred;*.json|Encrypted package|*.musecred|Account config|*.json",
+        [nameof(CredDialogExportConfigTitle)] = "Export Account Config",
+        [nameof(CredDialogFilterConfig)] = "Account config|*.json",
+        [nameof(CdGlobalSettings)] = "Global Settings",
         [nameof(CredAvatarInvalidInArchive)] = "Archive contains an unreadable avatar image",
 
         [nameof(UpdateTitle)] = "Update Available",
