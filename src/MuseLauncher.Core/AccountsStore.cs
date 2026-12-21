@@ -242,7 +242,7 @@ public sealed class AccountsStore
     public bool IsFullscreen() { lock (gate) return prefs.GetBoolean("fullscreen", false); }
     public void SetFullscreen(bool value) { lock (gate) prefs.PutBoolean("fullscreen", value); }
 
-    public bool IsDarkTheme() { lock (gate) return prefs.GetBoolean("darkTheme", true); }
+    public bool IsDarkTheme() { lock (gate) return prefs.GetBoolean("darkTheme", false); }
     public void SetDarkTheme(bool value) { lock (gate) prefs.PutBoolean("darkTheme", value); }
 
     public string GetDownloadDirectory() { lock (gate) return (prefs.GetString("downloadDir", "") ?? "").Trim(); }

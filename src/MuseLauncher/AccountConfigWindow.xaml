@@ -3,13 +3,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="账号配置" Width="480" SizeToContent="Height"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="#121419" WindowStyle="SingleBorderWindow">
+        Background="#1C1F1A" WindowStyle="SingleBorderWindow">
     <Window.Resources>
         <Style x:Key="SmallBtn" TargetType="Button">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
+            <Setter Property="Foreground" Value="#F5F5F4"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Padding" Value="12,6"/>
-            <Setter Property="Background" Value="#22252C"/>
+            <Setter Property="Background" Value="#2A2F28"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -31,15 +31,15 @@
             </Setter>
         </Style>
         <Style x:Key="FieldLabel" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
+            <Setter Property="Foreground" Value="#F5F5F4"/>
             <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="FontWeight" Value="Bold"/>
         </Style>
         <Style x:Key="FieldInput" TargetType="TextBox">
-            <Setter Property="Foreground" Value="#E9EBEE"/>
-            <Setter Property="CaretBrush" Value="#E9EBEE"/>
-            <Setter Property="Background" Value="#0F1114"/>
-            <Setter Property="BorderBrush" Value="#23262D"/>
+            <Setter Property="Foreground" Value="#F5F5F4"/>
+            <Setter Property="CaretBrush" Value="#F5F5F4"/>
+            <Setter Property="Background" Value="#181A16"/>
+            <Setter Property="BorderBrush" Value="#2E332C"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="10,8"/>
             <Setter Property="FontSize" Value="13.5"/>
@@ -52,11 +52,11 @@
         <TextBlock x:Name="LblAvatar" Text="头像" Style="{StaticResource FieldLabel}"/>
         <DockPanel Margin="0,8,0,0">
             <Border DockPanel.Dock="Left" x:Name="TilePreview" Width="48" Height="48" CornerRadius="13"
-                    Background="#151C28" ClipToBounds="True">
+                    Background="#232B22" ClipToBounds="True">
                 <Grid>
                     <Image x:Name="AvatarImagePreview" Stretch="UniformToFill" Visibility="Collapsed"/>
                     <TextBlock x:Name="TileText" Text="m" FontFamily="Georgia" FontWeight="Bold" FontStyle="Italic"
-                               FontSize="20" Foreground="#2F7CF6" HorizontalAlignment="Center"
+                               FontSize="20" Foreground="#2E6E42" HorizontalAlignment="Center"
                                VerticalAlignment="Center" Margin="0,0,0,4"/>
                 </Grid>
             </Border>
@@ -70,7 +70,7 @@
                             Margin="6,0,0,0" Click="OnResetAvatarClick"/>
                 </StackPanel>
                 <TextBlock x:Name="HintAvatar" Text="1-2 个字符/Emoji，或选择 PNG/JPG/BMP/GIF 图片"
-                           Foreground="#8A9099" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                           Foreground="#9A958C" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
             </StackPanel>
         </DockPanel>
 
@@ -84,31 +84,31 @@
         <DockPanel Margin="0,8,0,0" LastChildFill="False">
             <Button x:Name="DetectBtn" Content="探测" Style="{StaticResource SmallBtn}" Click="OnDetectClick"/>
             <Button x:Name="TestBtn" Content="测活" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnTestClick"/>
-            <TextBlock x:Name="TestStatus" DockPanel.Dock="Right" Foreground="#8A9099" FontSize="11.5"
+            <TextBlock x:Name="TestStatus" DockPanel.Dock="Right" Foreground="#9A958C" FontSize="11.5"
                        VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="270" TextAlignment="Right"/>
         </DockPanel>
 
         <!-- 绕过控制仅约束浏览器的代理规则，不是系统级防直连 -->
         <CheckBox x:Name="ForceProxyCheck" Content="取消浏览器本机地址的代理绕过（不是 VPN 防泄漏）"
-                  Foreground="#C3C8D0" FontSize="11.5" Margin="0,10,0,0"/>
+                  Foreground="#C9C4BC" FontSize="11.5" Margin="0,10,0,0"/>
 
         <TextBlock x:Name="HintProxy1" Text="支持 HTTP / HTTPS / SOCKS5 上游认证，由每账号本机桥接处理。保存后重建环境，账号目录保留。"
-                   Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                   Foreground="#9A958C" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
         <TextBlock x:Name="HintProxy2" Text="示例：http://用户名:密码@host:端口；特殊字符请百分号编码。HTTPS 上游验证证书；SOCKS5 由桥接完成真实认证。"
-                   Foreground="#6F7680" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                   Foreground="#857F7A" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
 
         <!-- 标签 -->
         <TextBlock x:Name="LblTags" Text="标签" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
         <TextBox x:Name="TagsInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
         <TextBlock x:Name="HintTags" Text="用逗号分隔，如：电商, 主力, 测试（用于侧栏搜索过滤，每个最多 8 个字符）"
-                   Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                   Foreground="#9A958C" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
 
         <!-- 操作 -->
         <DockPanel Margin="0,18,0,0" LastChildFill="False">
             <Button x:Name="ShortcutBtn" Content="创建桌面快捷方式" Style="{StaticResource SmallBtn}"
                     Click="OnCreateShortcutClick" ToolTip="在桌面生成该账号独立图标，双击直达并全屏"/>
             <Button x:Name="SaveBtn" DockPanel.Dock="Right" Content="保存" Style="{StaticResource SmallBtn}"
-                    Margin="8,0,0,0" Background="#3D7FFF" Foreground="White" FontWeight="Bold" Click="OnSaveClick"/>
+                    Margin="8,0,0,0" Background="#2E6E42" Foreground="White" FontWeight="Bold" Click="OnSaveClick"/>
             <Button x:Name="CancelBtn" DockPanel.Dock="Right" Content="取消" Style="{StaticResource SmallBtn}"
                     Click="OnCancelClick"/>
         </DockPanel>

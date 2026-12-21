@@ -6,7 +6,7 @@
         <Style x:Key="IconText" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
             <Setter Property="FontSize" Value="15"/>
-            <Setter Property="Foreground" Value="#AEB4BD"/>
+            <Setter Property="Foreground" Value="#C9C4BC"/>
         </Style>
     </Application.Resources>
 </Application>
