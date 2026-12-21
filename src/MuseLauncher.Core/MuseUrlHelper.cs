@@ -39,6 +39,37 @@ public static class MuseUrlHelper
     }
 
     /// <summary>
+    /// 是否属于连接器 / OAuth 授权弹窗 URL。这类弹窗必须在应用内以真实新窗口打开：
+    /// 吞掉 NewWindowRequested 会让网页的 window.open 返回 null，
+    /// muse.ai 随即提示「无法打开」且授权回调链（window.opener / postMessage）断裂。
+    /// 判断依据：已知认证域名，或路径/查询带有授权流程特征（覆盖 GitHub、Google、
+    /// Microsoft、Notion、Slack 等任意连接器的 OAuth 入口，不再写死域名白名单）。
+    /// </summary>
+    public static bool IsPopupAuthUrl(string? url)
+    {
+        if (IsInAppAuthHost(url)) return true;
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme is not ("http" or "https")) return false;
+
+        var path = uri.AbsolutePath.ToLowerInvariant();
+        string[] authPathMarkers =
+        {
+            "/oauth", "/authorize", "/authorization", "/connectors/connect",
+            "/connector/connect", "/connect/", "/login/oauth", "/signin/oauth",
+            "/auth/", "/sso/", "/saml", "/openid",
+        };
+        foreach (var marker in authPathMarkers)
+            if (path.Contains(marker, StringComparison.Ordinal)) return true;
+
+        var query = uri.Query.ToLowerInvariant();
+        return query.Contains("response_type=code", StringComparison.Ordinal)
+            || query.Contains("response_type=token", StringComparison.Ordinal)
+            || (query.Contains("client_id=", StringComparison.Ordinal)
+                && query.Contains("redirect_uri=", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// WebView2 权限请求（麦克风 / 摄像头）可自动信任的 Muse 相关来源。
     /// </summary>
     public static bool IsTrustedWebPermissionOrigin(string? origin)

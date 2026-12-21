@@ -58,6 +58,24 @@ public sealed class V11FeatureTests
     }
 
     [Fact]
+    public void MuseUrlHelper_DetectsConnectorAuthPopups()
+    {
+        // 连接器授权入口（任意第三方域名）必须走应用内真实弹窗，
+        // 否则 window.open 返回 null，muse.ai 提示「无法打开」。
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://agent.meta.ai/connectors/connect/github"));
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://github.com/login/oauth/authorize?client_id=x&redirect_uri=y"));
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://accounts.google.com/o/oauth2/v2/auth?response_type=code"));
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x&redirect_uri=y"));
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://api.notion.com/v1/oauth/authorize?client_id=x"));
+        Assert.True(MuseUrlHelper.IsPopupAuthUrl("https://muse.ai/connectors"));
+        // 普通外部链接不走弹窗，仍交系统浏览器。
+        Assert.False(MuseUrlHelper.IsPopupAuthUrl("https://example.com/article"));
+        Assert.False(MuseUrlHelper.IsPopupAuthUrl("https://github.com/seekstars306/muse-launcher-windows"));
+        Assert.False(MuseUrlHelper.IsPopupAuthUrl("about:blank"));
+        Assert.False(MuseUrlHelper.IsPopupAuthUrl(null));
+    }
+
+    [Fact]
     public void AppUpdateHelper_ComparesSemverAndPreReleaseCorrectly()
     {
         Assert.True(AppUpdateHelper.IsNewerVersion("v1.1.0", "1.0.4"));

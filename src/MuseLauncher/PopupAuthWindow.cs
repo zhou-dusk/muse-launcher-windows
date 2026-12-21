@@ -1,0 +1,79 @@
+using System.Windows;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using MuseLauncher.Core;
+
+namespace MuseLauncher;
+
+/// <summary>
+/// 连接器 / OAuth 授权弹窗。与账号主窗口共用同一 WebView2 环境（同一 profile、
+/// 同一代理），并作为 NewWindowRequested 的真实新窗口返回给网页，
+/// 这样 window.open 不再返回 null，window.opener / postMessage 回调链保持完整，
+/// 授权页调用 window.close() 时本窗口随之关闭。
+/// </summary>
+public sealed class PopupAuthWindow : Window
+{
+    private readonly WebView2 webView = new();
+    private readonly CoreWebView2Environment environment;
+    private readonly Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth;
+    private bool closed;
+
+    public PopupAuthWindow(
+        CoreWebView2Environment environment,
+        Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth = null)
+    {
+        this.environment = environment;
+        this.onBasicAuth = onBasicAuth;
+        Title = "Muse";
+        Width = 1024;
+        Height = 768;
+        MinWidth = 480;
+        MinHeight = 420;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Content = webView;
+        Closed += (_, _) =>
+        {
+            closed = true;
+            try { webView.Dispose(); } catch { }
+        };
+    }
+
+    /// <summary>初始化弹窗的 CoreWebView2 并返回，供 NewWindowRequested 赋给 e.NewWindow。</summary>
+    public async Task<CoreWebView2> InitializeAsync()
+    {
+        await webView.EnsureCoreWebView2Async(environment);
+        var core = webView.CoreWebView2;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+        core.Settings.IsStatusBarEnabled = true;
+
+        if (onBasicAuth != null)
+            core.BasicAuthenticationRequested += (_, e) => onBasicAuth(e);
+
+        // 授权流程里再弹的窗口（例如第三方登录再跳转）在弹窗内导航，
+        // 不再吞掉请求，避免二次弹窗同样报「无法打开」。
+        core.NewWindowRequested += (_, e) =>
+        {
+            e.Handled = true;
+            if (closed || string.IsNullOrWhiteSpace(e.Uri)) return;
+            if (MuseUrlHelper.IsPopupAuthUrl(e.Uri) || MuseUrlHelper.IsMusePage(e.Uri))
+                core.Navigate(e.Uri);
+            else
+                App.TryOpenUrl(e.Uri);
+        };
+        core.NavigationStarting += (_, e) =>
+        {
+            if (closed || !MuseUrlHelper.IsAllowedNavigationUri(e.Uri))
+                e.Cancel = true;
+        };
+        core.WindowCloseRequested += (_, _) =>
+        {
+            if (!closed) Close();
+        };
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            if (!closed && !string.IsNullOrWhiteSpace(core.DocumentTitle))
+                Title = core.DocumentTitle;
+        };
+        return core;
+    }
+}

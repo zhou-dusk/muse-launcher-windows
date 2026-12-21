@@ -182,32 +182,69 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    private void OnBasicAuthenticationRequested(CoreWebView2BasicAuthenticationRequestedEventArgs e)
+    {
+        if (disposing || proxyBridge == null) return;
+        // 只给本机桥接完整 origin 的固定 realm 提供随机本地凭证，绝不向 WebView2 提交上游密码。
+        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var challenge)
+            || challenge.Scheme != proxyBridge.Address.Scheme
+            || !string.Equals(challenge.Host, proxyBridge.Address.Host, StringComparison.OrdinalIgnoreCase)
+            || challenge.Port != proxyBridge.Address.Port
+            || !string.Equals(e.Challenge.Trim(),
+                "Basic realm=\"" + LoopbackProxyBridge.AuthenticationRealm + "\"", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        e.Response.UserName = proxyBridge.Username;
+        e.Response.Password = proxyBridge.Password;
+    }
+
+    /// <summary>
+    /// 新窗口请求：连接器 / OAuth 授权弹窗必须返回一个真实的新窗口，
+    /// 否则网页 window.open 拿到 null，muse.ai 提示「无法打开」且授权回调断裂
+    /// （旧实现把授权页导航进主窗口或扔给外部浏览器，正是此 bug）。
+    /// 弹窗与账号共用同一 WebView2 环境，Cookie / 代理一致，授权完自动关窗。
+    /// 普通外部链接仍用系统默认浏览器打开，避免离开对话回不来。
+    /// </summary>
+    private async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+        if (disposing || !IsWebUri(e.Uri)) return;
+        if (!MuseUrlHelper.IsPopupAuthUrl(e.Uri))
+        {
+            App.TryOpenUrl(e.Uri);
+            return;
+        }
+        if (environment == null) return;
+
+        var deferral = e.GetDeferral();
+        PopupAuthWindow? popup = null;
+        try
+        {
+            popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested);
+            var owner = Window.GetWindow(Control);
+            if (owner != null) popup.Owner = owner;
+            e.NewWindow = await popup.InitializeAsync();
+            popup.Show();
+            Log.I("MuseWebview", $"auth popup opened id={AccountId} host={MuseUrlHelper.DisplayHost(e.Uri)}");
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseWebview", $"auth popup failed id={AccountId} {ex.GetType().Name}");
+            try { popup?.Close(); } catch { }
+            // 弹窗创建失败时退回外部浏览器，至少让用户能完成授权。
+            App.TryOpenUrl(e.Uri);
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
     private void AttachEvents()
     {
         var core = Core;
-        core.BasicAuthenticationRequested += (_, e) =>
-        {
-            if (disposing || proxyBridge == null) return;
-            // 只给本机桥接完整 origin 的固定 realm 提供随机本地凭证，绝不向 WebView2 提交上游密码。
-            if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var challenge)
-                || challenge.Scheme != proxyBridge.Address.Scheme
-                || !string.Equals(challenge.Host, proxyBridge.Address.Host, StringComparison.OrdinalIgnoreCase)
-                || challenge.Port != proxyBridge.Address.Port
-                || !string.Equals(e.Challenge.Trim(),
-                    "Basic realm=\"" + LoopbackProxyBridge.AuthenticationRealm + "\"", StringComparison.OrdinalIgnoreCase))
-                return;
-
-            e.Response.UserName = proxyBridge.Username;
-            e.Response.Password = proxyBridge.Password;
-        };
-        core.NewWindowRequested += (_, e) =>
-        {
-            e.Handled = true;
-            if (disposing || !IsWebUri(e.Uri)) return;
-            // Muse 与第三方登录页在应用内打开；普通外部链接用系统默认浏览器打开，避免离开对话回不来
-            if (MuseUrlHelper.IsInAppAuthHost(e.Uri)) core.Navigate(e.Uri);
-            else App.TryOpenUrl(e.Uri);
-        };
+        core.BasicAuthenticationRequested += (_, e) => OnBasicAuthenticationRequested(e);
+        core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationStarting += (_, e) =>
         {
             if (disposing) { e.Cancel = true; return; }
@@ -282,9 +319,11 @@ public sealed class AccountWebHost : IAsyncDisposable
         core.PermissionRequested += (_, e) =>
         {
             if (disposing) return;
-            if (e.PermissionKind is CoreWebView2PermissionKind.Microphone
+            // 注意括号：无括号时 && 只约束最后一个 or 分支，
+            // 麦克风/摄像头会对任意来源自动放行。
+            if ((e.PermissionKind is CoreWebView2PermissionKind.Microphone
                 or CoreWebView2PermissionKind.Camera
-                or CoreWebView2PermissionKind.ClipboardRead
+                or CoreWebView2PermissionKind.ClipboardRead)
                 && MuseUrlHelper.IsTrustedWebPermissionOrigin(e.Uri))
             {
                 e.State = CoreWebView2PermissionState.Allow;
