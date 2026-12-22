@@ -31,8 +31,14 @@ public partial class MainWindow : Window
     private readonly Dictionary<long, int> recoveryAttempts = new();
     // 邮箱识别进行中标记，避免同账号并发扫描。
     private readonly HashSet<long> emailProbeInFlight = new();
+    // 识别进行中又收到加载完成/手动重读请求时排队，当前轮结束后再补扫一轮，
+    // 避免页面刚加载完的那次触发被进行中标记吞掉。
+    private readonly HashSet<long> profileProbePending = new();
     // 头像回填进行中标记（弹窗路径与进入识别共用，避免并发取图）。
     private readonly HashSet<long> avatarApplyInFlight = new();
+    // 弹窗路径上一轮头像候选（按账号），与本轮相同且等满确认时间才落盘，
+    // 避免把页面先渲染的默认头像存成账号头像。
+    private readonly Dictionary<long, string> popupAvatarCandidate = new();
     private readonly string profilesRoot;
     private readonly string avatarDirectory;
     private readonly string appDataDir;
@@ -45,6 +51,16 @@ public partial class MainWindow : Window
     private bool isDarkTheme;
     private ThemePalette palette = ThemePalette.Light;
     private string sidebarBackgroundId = Appearance.DefaultBackgroundId;
+    private string avatarRailSize = "small";
+
+    /// <summary>头像栏档位规格：栏宽、头像边长、单项高度、是否显示名字与名字字号。小档为原尺寸。</summary>
+    private (double RailWidth, double Tile, double ItemHeight, bool ShowName, double NameFont) AvatarRailSpec
+        => avatarRailSize switch
+        {
+            "medium" => (76, 48, 74, true, 11),
+            "large" => (96, 64, 94, true, 12),
+            _ => (56, 36, 46, false, 11),
+        };
     // 侧栏专用配色：随背景深浅切换（浅渐变深字、深背景白字），与主区主题独立。
     private Brush sbForeground = Appearance.Solid("#1D1D1F");
     private Brush sbSecondary = Appearance.Solid("#424245");
@@ -83,6 +99,9 @@ public partial class MainWindow : Window
             id => Directory.Exists(ProfilePath(id)));
         Strings.SetLanguage(store.GetLanguage());
         isDarkTheme = store.IsDarkTheme();
+        AvatarStore.AnimationEnabled = store.IsAnimatedAvatarEnabled();
+        avatarRailSize = store.GetAvatarRailSize();
+        Rail.Width = AvatarRailSpec.RailWidth;
         sidebarBackgroundId = store.GetSidebarBackground();
         if (!Appearance.IsKnownBackground(sidebarBackgroundId))
             sidebarBackgroundId = Appearance.DefaultBackgroundId;
@@ -436,7 +455,7 @@ public partial class MainWindow : Window
         try
         {
             var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
-            if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+            if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
                 throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
             if (new FileInfo(dialog.FileName).Length > 10 * 1024 * 1024)
                 throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
@@ -514,7 +533,25 @@ public partial class MainWindow : Window
             checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()),
             sidebarBackground: sidebarBackgroundId,
             setSidebarBackground: SetSidebarBackground,
-            pickSidebarBackgroundImage: PickSidebarBackgroundImage)
+            pickSidebarBackgroundImage: PickSidebarBackgroundImage,
+            animatedAvatar: store.IsAnimatedAvatarEnabled(),
+            toggleAnimatedAvatar: () =>
+            {
+                var enabled = !store.IsAnimatedAvatarEnabled();
+                try { store.SetAnimatedAvatarEnabled(enabled); } catch (Exception) { }
+                AvatarStore.AnimationEnabled = enabled;
+                RenderAccounts();
+                return enabled;
+            },
+            avatarRailSize: avatarRailSize,
+            setAvatarRailSize: size =>
+            {
+                avatarRailSize = size is "medium" or "large" ? size : "small";
+                try { store.SetAvatarRailSize(avatarRailSize); } catch (Exception) { }
+                UpdateSidebarLayout();
+                RenderAccounts();
+                return avatarRailSize;
+            })
         { Owner = this };
         dialog.ShowDialog();
     }
@@ -725,7 +762,8 @@ public partial class MainWindow : Window
         }
         else
         {
-            target = 56;
+            target = AvatarRailSpec.RailWidth;
+            Rail.Width = AvatarRailSpec.RailWidth;
             Rail.Visibility = Visibility.Visible;
             DrawerContent.Visibility = Visibility.Collapsed;
             SidebarEdgeTrigger.Visibility = Visibility.Collapsed;
@@ -1113,8 +1151,10 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 邮箱与头像自动获取：每次点进账号（切换/页面加载完成）且已登录时重新读取。
-    /// 路径顺序：1) 主页面扫描邮箱+头像；2) 邮箱未识别时同会话 fetch Meta 账号中心
-    /// （跨域多半被 CORS 挡）；3) 邮箱或头像仍为空时隐藏 WebView 加载账号中心页面扫描
+    /// 路径顺序：1) 主页面扫描邮箱，头像多轮延迟扫描、候选稳定后才落盘
+    /// （页面先渲染默认头像、真实头像随后换上，早期单次扫描会存错默认图）；
+    /// 2) 邮箱未识别时同会话 fetch Meta 账号中心（跨域多半被 CORS 挡）；
+    /// 3) 邮箱或头像仍为空时隐藏 WebView 加载账号中心页面扫描
     /// （不显示、不自动点设置）。邮箱手动填写优先不覆盖，非手动每次进入更新；头像手动选择
     /// 不覆盖。全都识别不到保留现值，不打扰用户。弹窗路径见 OnPopupProfileCandidates。
     /// </summary>
@@ -1123,7 +1163,8 @@ public partial class MainWindow : Window
         var id = host.AccountId;
         if (closing || credentialTransferBusy || host.IsDisposed) return;
         if (!sessions.IsCurrent(id, host) || !MuseUrlHelper.IsMusePage(host.CurrentUrl)) return;
-        if (store.FindById(id) == null || !emailProbeInFlight.Add(id)) return;
+        if (store.FindById(id) == null) return;
+        if (!emailProbeInFlight.Add(id)) { profileProbePending.Add(id); return; }
         try
         {
             // SPA 账号信息可能晚于导航完成渲染，稍等再扫。
@@ -1140,8 +1181,7 @@ public partial class MainWindow : Window
             if (needEmail && email.Length > 0) ApplyDetectedEmail(id, email, "main");
             var avatarDone = !needAvatar;
             if (needAvatar)
-                avatarDone = await TryApplyDetectedAvatarAsync(
-                    host, await host.EvalAvatarCandidatesAsync(), "main");
+                avatarDone = await TryApplySettledAvatarAsync(host);
             if (email.Length > 0 && avatarDone) return;
 
             if (needEmail && email.Length == 0)
@@ -1167,18 +1207,71 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Log.I("MuseAuth", $"profile probe unavailable id={id} type={ex.GetType().Name}"); }
-        finally { emailProbeInFlight.Remove(id); }
+        finally
+        {
+            emailProbeInFlight.Remove(id);
+            if (profileProbePending.Remove(id) && !closing && !host.IsDisposed)
+                _ = TryAutoDetectProfileAsync(host);
+        }
     }
 
-    /// <summary>弹窗（Meta 账号中心/muse.ai）扫描回填邮箱与头像；未登录账号不回填。</summary>
-    private void OnPopupProfileCandidates(AccountWebHost host, string emailRaw, string avatarRaw)
+    /// <summary>
+    /// 主页面头像多轮确认扫描：进入后约 1.2/3.2/6.2/10.2/14.2/18.2/22.2/26.2 秒各扫一轮
+    /// （候选稳定后提前结束，后几轮只在一直没扫到/候选一直变化时才走），
+    /// 候选与上一轮相同且等满确认时间才落盘（见 AvatarHelper.ShouldApplyCandidate），
+    /// 最后一轮取最新候选。已存错的默认头像会在真实头像换上后被覆盖；
+    /// 手动头像不进入本路径。返回是否已处理完（无需再走隐藏页）。
+    /// </summary>
+    private async Task<bool> TryApplySettledAvatarAsync(AccountWebHost host)
+    {
+        var id = host.AccountId;
+        var delaysMs = new[] { 0, 2000, 3000, 4000, 4000, 4000, 4000, 4000 };
+        var elapsedMs = 1200; // 调用方进入后已等 1.2 秒
+        string? previousUrl = null;
+        for (var i = 0; i < delaysMs.Length; i++)
+        {
+            if (delaysMs[i] > 0)
+            {
+                await Task.Delay(delaysMs[i], lifetime.Token);
+                elapsedMs += delaysMs[i];
+            }
+            if (closing || host.IsDisposed || !sessions.IsRegistered(id, host)) return false;
+            var account = store.FindById(id);
+            if (account == null || account.AvatarManual) return true;
+            var avatarRaw = await host.EvalAvatarCandidatesAsync();
+            var candidates = AvatarHelper.ParseCandidates(avatarRaw);
+            var best = AvatarHelper.PickBest(candidates);
+            Log.I("MuseAuth", candidates.Count == 0
+                ? $"avatar scan id={id} elapsed={elapsedMs}ms candidate=none"
+                : $"avatar scan id={id} elapsed={elapsedMs}ms top="
+                    + string.Join(",", candidates.Take(3).Select(c => $"{c.Score}@{AvatarHelper.DomainOf(c.Url)}")));
+            var isFinal = i == delaysMs.Length - 1;
+            if (AvatarHelper.ShouldApplyCandidate(previousUrl, best?.Url, elapsedMs, isFinal)
+                && await TryApplyDetectedAvatarAsync(host, avatarRaw, "main"))
+                return true;
+            previousUrl = best?.Url;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 弹窗（Meta 账号中心/muse.ai）扫描回填邮箱与头像；未登录账号不回填。
+    /// 头像与主页面同一规则：与上一轮候选相同且等满确认时间才落盘，
+    /// 早期扫到的默认头像只登记、不保存。
+    /// </summary>
+    private void OnPopupProfileCandidates(
+        AccountWebHost host, string emailRaw, string avatarRaw, int scanElapsedMs)
     {
         if (closing || credentialTransferBusy) return;
         var account = store.FindById(host.AccountId);
         if (account == null || !account.Logged) return;
         var email = EmailHelper.ExtractFirst(ParseEmailCandidates(emailRaw));
         if (email.Length > 0) ApplyDetectedEmail(host.AccountId, email, "popup");
-        if (!account.AvatarManual)
+        if (account.AvatarManual) return;
+        var best = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
+        popupAvatarCandidate.TryGetValue(host.AccountId, out var previousUrl);
+        if (best != null) popupAvatarCandidate[host.AccountId] = best.Url;
+        if (AvatarHelper.ShouldApplyCandidate(previousUrl, best?.Url, scanElapsedMs, false))
             _ = TryApplyDetectedAvatarAsync(host, avatarRaw, "popup");
     }
 
@@ -1200,7 +1293,12 @@ public partial class MainWindow : Window
             if (account == null || account.AvatarManual) return true;
             var raw = await host.FetchAvatarImageAsync(candidate.Url);
             var bytes = ParseAvatarImageBytes(raw);
-            if (!AvatarHelper.IsAcceptableImage(bytes)) return false;
+            if (!AvatarHelper.IsAcceptableImage(bytes))
+            {
+                Log.I("MuseAuth",
+                    $"avatar fetch failed id={id} source={source} domain={AvatarHelper.DomainOf(candidate.Url)} bytes={bytes?.Length ?? 0}");
+                return false;
+            }
             var path = AvatarStore.ImportBytes(avatarDirectory, id, bytes!);
             if (store.TrySetDetectedAvatar(id, path, out var previous))
             {
@@ -1219,7 +1317,10 @@ public partial class MainWindow : Window
         finally { avatarApplyInFlight.Remove(id); }
     }
 
-    /// <summary>解析取图脚本返回的 {t,b} JSON 为图片字节；无效返回 null。</summary>
+    /// <summary>
+    /// 解析取图脚本返回的 JSON 为图片字节：{t,b} 单图，或 {t:'frames',delay,frames}
+    /// 视频/canvas 序列帧（拼成 APNG 保存，侧栏循环播放）；无效返回 null。
+    /// </summary>
     private static byte[]? ParseAvatarImageBytes(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -1227,6 +1328,25 @@ public partial class MainWindow : Window
         {
             using var doc = System.Text.Json.JsonDocument.Parse(raw);
             if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+            if (doc.RootElement.TryGetProperty("frames", out var frames)
+                && frames.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var delay = doc.RootElement.TryGetProperty("delay", out var d)
+                    && d.TryGetInt32(out var delayValue) ? delayValue : 150;
+                var pngFrames = new List<byte[]>();
+                foreach (var item in frames.EnumerateArray())
+                {
+                    if (item.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+                    var frameBase64 = item.GetString() ?? "";
+                    if (frameBase64.Length == 0
+                        || frameBase64.Length > (AvatarHelper.MaxImageBytes + 2) / 3 * 4 + 4)
+                        return null;
+                    pngFrames.Add(Convert.FromBase64String(frameBase64));
+                    if (pngFrames.Count > 32) return null;
+                }
+                var apng = AnimatedPng.Encode(pngFrames, delay);
+                return apng is { Length: <= AvatarHelper.MaxImageBytes } ? apng : null;
+            }
             if (!doc.RootElement.TryGetProperty("b", out var b)
                 || b.ValueKind != System.Text.Json.JsonValueKind.String) return null;
             var base64 = b.GetString() ?? "";
@@ -1382,7 +1502,8 @@ public partial class MainWindow : Window
     private FrameworkElement MakeRailAvatar(Account account, int index)
     {
         var active = account.Id == store.GetCurrentId();
-        var container = new Grid { Width = 56, Height = 46, Margin = new Thickness(0, 2, 0, 2), Cursor = Cursors.Hand, ToolTip = account.Name };
+        var spec = AvatarRailSpec;
+        var container = new Grid { Width = spec.RailWidth, Height = spec.ItemHeight, Margin = new Thickness(0, 2, 0, 2), Cursor = Cursors.Hand, ToolTip = account.Name };
 
         // 左侧当前会话高亮指示条（日夜模式均清晰可见）
         if (active)
@@ -1390,7 +1511,7 @@ public partial class MainWindow : Window
             container.Children.Add(new Border
             {
                 Width = 3.5,
-                Height = 24,
+                Height = spec.Tile * 0.66,
                 CornerRadius = new CornerRadius(2),
                 Background = sbAccent,
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -1399,17 +1520,25 @@ public partial class MainWindow : Window
             });
         }
 
-        var avatarHost = new Grid { Width = 42, Height = 42, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var hostSize = spec.Tile + 6;
+        var avatarHost = new Grid
+        {
+            Width = hostSize,
+            Height = hostSize,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = spec.ShowName ? VerticalAlignment.Top : VerticalAlignment.Center,
+            Margin = spec.ShowName ? new Thickness(0, 3, 0, 0) : new Thickness(0),
+        };
         avatarHost.Children.Add(new Border
         {
-            Width = 42,
-            Height = 42,
-            CornerRadius = new CornerRadius(13),
+            Width = hostSize,
+            Height = hostSize,
+            CornerRadius = new CornerRadius(hostSize * 0.31),
             BorderBrush = active ? sbAccent : Brushes.Transparent,
             BorderThickness = new Thickness(active ? 2 : 0),
             Padding = new Thickness(active ? 1.5 : 2),
             Background = active ? sbRowActiveBg : Brushes.Transparent,
-            Child = AvatarStore.MakeAvatarTile(36, account.Avatar, account.AvatarImage, palette, account.Color, index),
+            Child = AvatarStore.MakeAvatarTile(spec.Tile, account.Avatar, account.AvatarImage, palette, account.Color, index),
         });
         avatarHost.Children.Add(new Border
         {
@@ -1423,6 +1552,22 @@ public partial class MainWindow : Window
             BorderThickness = new Thickness(1.8),
         });
         container.Children.Add(avatarHost);
+        if (spec.ShowName)
+        {
+            container.Children.Add(new TextBlock
+            {
+                Text = account.Name,
+                FontSize = spec.NameFont,
+                FontWeight = active ? FontWeights.Bold : FontWeights.Normal,
+                Foreground = sbForeground,
+                TextAlignment = TextAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = spec.RailWidth - 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(4, 0, 4, 3),
+            });
+        }
         container.MouseLeftButtonUp += async (_, e) => { e.Handled = true; await SwitchTo(account.Id, animate: true); };
         container.ContextMenu = MakeAccountContextMenu(account);
         return container;
@@ -1550,6 +1695,24 @@ public partial class MainWindow : Window
         var cfg = new MenuItem { Header = Strings.CdConfig, Icon = LucideIcons.Create("settings", 16, palette.SecondaryText) };
         cfg.Click += (_, _) => _ = OpenConfigAsync(account.Id);
         menu.Items.Add(cfg);
+
+        var refreshAvatar = new MenuItem { Header = Strings.CdRefreshAvatar, Icon = LucideIcons.Create("search", 16, palette.SecondaryText) };
+        refreshAvatar.Click += async (_, _) =>
+        {
+            Toast(Strings.ToastRefreshingAvatar);
+            // 用户明确要求重读：清除手动标记，自动读取可覆盖现头像。
+            try
+            {
+                if (store.ClearAvatarManual(account.Id))
+                    Log.I("MuseAuth", $"avatar manual cleared by re-read id={account.Id}");
+            }
+            catch (Exception ex) { Log.I("MuseAuth", $"avatar manual clear failed id={account.Id} type={ex.GetType().Name}"); }
+            if (store.GetCurrentId() != account.Id)
+                await SwitchTo(account.Id, animate: true);
+            else if (sessions.Snapshot().TryGetValue(account.Id, out var host) && !host.IsDisposed)
+                _ = TryAutoDetectProfileAsync(host);
+        };
+        menu.Items.Add(refreshAvatar);
 
         var rename = new MenuItem { Header = Strings.CdRename, Icon = LucideIcons.Create("pencil", 16, palette.SecondaryText) };
         rename.Click += (_, _) =>

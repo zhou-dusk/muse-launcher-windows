@@ -247,13 +247,13 @@ public partial class AccountConfigWindow : Window
             try
             {
                 var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
-                if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+                if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
                     throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
                 if (new FileInfo(dialog.FileName).Length > 5 * 1024 * 1024)
                     throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
                 var previous = avatarImagePath;
                 LoadAvatarImage(dialog.FileName);
-                if (AvatarImagePreview.Source == null)
+                if (AvatarImagePreview.Source == null && !AvatarStore.IsAnimatedImageFile(dialog.FileName))
                 {
                     LoadAvatarImage(previous);
                     TestStatus.Text = Strings.ConfigAvatarReadCorrupt;
@@ -304,7 +304,7 @@ public partial class AccountConfigWindow : Window
         if (avatarImagePath == existingImage) return existingImage;
         var source = Path.GetFullPath(avatarImagePath);
         var extension = Path.GetExtension(source).ToLowerInvariant();
-        if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+        if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
             throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
         var info = new FileInfo(source);
         if (!info.Exists || info.Length > 5 * 1024 * 1024)

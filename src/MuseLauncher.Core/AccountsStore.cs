@@ -316,6 +316,23 @@ public sealed class AccountsStore
     }
 
     /// <summary>
+    /// 清除头像手动标记（用户点「重新读取头像」时调用）：保留现头像图片，
+    /// 之后自动读取可覆盖。返回是否原本是手动头像。
+    /// </summary>
+    public bool ClearAvatarManual(long id)
+    {
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || !accounts[index].AvatarManual) return false;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].AvatarManual = false;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// 检测为未登录时自动邮箱置空；手动值与标记保留（列表显示「未登录」，
     /// 重新登录后恢复显示手动值）。已为空或手动不落盘。返回是否更新。
     /// </summary>
@@ -356,6 +373,25 @@ public sealed class AccountsStore
     /// <summary>侧栏背景图片文件名（数据目录 backgrounds 子目录内）；空 = 未选图片。</summary>
     public string GetSidebarBackgroundImage() { lock (gate) return (prefs.GetString("sidebarBackgroundImage", "") ?? "").Trim(); }
     public void SetSidebarBackgroundImage(string? fileName) { lock (gate) prefs.PutString("sidebarBackgroundImage", (fileName ?? "").Trim()); }
+
+    /// <summary>是否播放动图头像（GIF/WebP）；默认开，关时只显示第一帧。</summary>
+    public bool IsAnimatedAvatarEnabled() { lock (gate) return prefs.GetBoolean("animatedAvatar", true); }
+    public void SetAnimatedAvatarEnabled(bool value) { lock (gate) prefs.PutBoolean("animatedAvatar", value); }
+
+    /// <summary>左侧头像栏大小档位：small（默认，当前尺寸）/ medium / large。</summary>
+    public string GetAvatarRailSize()
+    {
+        lock (gate)
+        {
+            var value = (prefs.GetString("avatarRailSize", "small") ?? "small").Trim().ToLowerInvariant();
+            return value is "medium" or "large" ? value : "small";
+        }
+    }
+    public void SetAvatarRailSize(string? value)
+    {
+        lock (gate) prefs.PutString("avatarRailSize",
+            value?.Trim().ToLowerInvariant() is "medium" or "large" ? value.Trim().ToLowerInvariant() : "small");
+    }
 
     public bool IsDarkTheme() { lock (gate) return prefs.GetBoolean("darkTheme", false); }
     public void SetDarkTheme(bool value) { lock (gate) prefs.PutBoolean("darkTheme", value); }

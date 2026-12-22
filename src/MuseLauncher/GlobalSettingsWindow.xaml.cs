@@ -18,6 +18,10 @@ public partial class GlobalSettingsWindow : Window
     private readonly Action checkUpdate;
     private readonly Func<string, string> setSidebarBackground;
     private readonly Func<string> pickSidebarBackgroundImage;
+    private readonly Func<bool> toggleAnimatedAvatar;
+    private bool animatedAvatar;
+    private readonly Func<string, string> setAvatarRailSize;
+    private string avatarRailSize;
     private string sidebarBackgroundId;
     private readonly bool hasUpdate;
     private readonly string currentVersion;
@@ -41,7 +45,11 @@ public partial class GlobalSettingsWindow : Window
         Action checkUpdate,
         string sidebarBackground = "gradient-e",
         Func<string, string>? setSidebarBackground = null,
-        Func<string>? pickSidebarBackgroundImage = null)
+        Func<string>? pickSidebarBackgroundImage = null,
+        bool animatedAvatar = true,
+        Func<bool>? toggleAnimatedAvatar = null,
+        string avatarRailSize = "small",
+        Func<string, string>? setAvatarRailSize = null)
     {
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
@@ -58,6 +66,10 @@ public partial class GlobalSettingsWindow : Window
         this.setSidebarBackground = setSidebarBackground ?? (id => id);
         this.pickSidebarBackgroundImage = pickSidebarBackgroundImage ?? (() => sidebarBackgroundId);
         this.currentVersion = currentVersion;
+        this.animatedAvatar = animatedAvatar;
+        this.toggleAnimatedAvatar = toggleAnimatedAvatar ?? (() => this.animatedAvatar);
+        this.avatarRailSize = avatarRailSize is "medium" or "large" ? avatarRailSize : "small";
+        this.setAvatarRailSize = setAvatarRailSize ?? (size => size);
         palette = ThemePalette.For(isDarkTheme);
 
         InitializeComponent();
@@ -71,6 +83,12 @@ public partial class GlobalSettingsWindow : Window
     {
         Title = Strings.GsTitle;
         LblTheme.Text = Strings.GsThemeTitle;
+        LblAnimated.Text = Strings.GsAnimatedTitle;
+        LblAvatarSize.Text = Strings.GsAvatarSizeTitle;
+        SubAvatarSize.Text = Strings.GsAvatarSizeSub;
+        BtnAvatarSmall.Content = Strings.GsAvatarSizeSmall;
+        BtnAvatarMedium.Content = Strings.GsAvatarSizeMedium;
+        BtnAvatarLarge.Content = Strings.GsAvatarSizeLarge;
         LblBackground.Text = Strings.GsBackgroundTitle;
         SubBackground.Text = Strings.GsBackgroundSub;
         BtnPickBackgroundImage.Content = Strings.GsBackgroundPickImage;
@@ -99,6 +117,9 @@ public partial class GlobalSettingsWindow : Window
     private void RefreshDynamicText()
     {
         SubTheme.Text = isDarkTheme ? Strings.GsThemeSubDark : Strings.GsThemeSubLight;
+        SubAnimated.Text = animatedAvatar ? Strings.GsAnimatedSubOn : Strings.GsAnimatedSubOff;
+        BtnAnimatedToggle.Content = animatedAvatar ? Strings.GsAnimatedBtnOff : Strings.GsAnimatedBtnOn;
+        RefreshAvatarSizeButtonsVisual();
         BtnThemeToggle.Content = isDarkTheme ? Strings.GsThemeBtnToLight : Strings.GsThemeBtnToDark;
 
         SubLanguage.Text = currentLanguagePref switch
@@ -134,13 +155,13 @@ public partial class GlobalSettingsWindow : Window
     private void ApplyTheme()
     {
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardBackground, CardLanguage, CardDownload, CardCredentials, CardDiagnostics, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardAnimated, CardAvatarSize, CardBackground, CardLanguage, CardDownload, CardCredentials, CardDiagnostics, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblBackground, LblLanguage, LblDownload, LblCredentials, LblDiagnostics, LblUpdate })
+        foreach (var title in new[] { LblTheme, LblAnimated, LblAvatarSize, LblBackground, LblLanguage, LblDownload, LblCredentials, LblDiagnostics, LblUpdate })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubBackground, SubLanguage, SubDownload, SubCredentials, SubDiagnostics, SubUpdate })
+        foreach (var sub in new[] { SubTheme, SubAnimated, SubAvatarSize, SubBackground, SubLanguage, SubDownload, SubCredentials, SubDiagnostics, SubUpdate })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnPickBackgroundImage, BtnResetBackground, BtnResetDir, BtnPickDir, BtnCredentials, BtnExportDiagnostics, BtnCheckUpdate })
+        foreach (var btn in new[] { BtnThemeToggle, BtnAnimatedToggle, BtnPickBackgroundImage, BtnResetBackground, BtnResetDir, BtnPickDir, BtnCredentials, BtnExportDiagnostics, BtnCheckUpdate })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -212,6 +233,30 @@ public partial class GlobalSettingsWindow : Window
         palette = ThemePalette.For(isDarkTheme);
         ApplyTheme();
         RefreshDynamicText();
+    }
+
+    private void OnAnimatedToggleClick(object sender, RoutedEventArgs e)
+    {
+        animatedAvatar = toggleAnimatedAvatar();
+        RefreshDynamicText();
+    }
+
+    private void RefreshAvatarSizeButtonsVisual()
+    {
+        StyleLangButton(BtnAvatarSmall, avatarRailSize == "small");
+        StyleLangButton(BtnAvatarMedium, avatarRailSize == "medium");
+        StyleLangButton(BtnAvatarLarge, avatarRailSize == "large");
+    }
+
+    private void OnAvatarSmallClick(object sender, RoutedEventArgs e) => SwitchAvatarRailSize("small");
+    private void OnAvatarMediumClick(object sender, RoutedEventArgs e) => SwitchAvatarRailSize("medium");
+    private void OnAvatarLargeClick(object sender, RoutedEventArgs e) => SwitchAvatarRailSize("large");
+
+    private void SwitchAvatarRailSize(string size)
+    {
+        if (size == avatarRailSize) return;
+        avatarRailSize = setAvatarRailSize(size);
+        RefreshAvatarSizeButtonsVisual();
     }
 
     private void OnLangSystemClick(object sender, RoutedEventArgs e) => SwitchLanguage(LanguageHelper.System);

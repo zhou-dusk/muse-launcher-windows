@@ -11,6 +11,8 @@ public class AvatarHelperTest
     [InlineData("http://example.com/a.png", false)]
     [InlineData("https://example.com/logo.svg", false)]
     [InlineData("javascript:alert(1)", false)]
+    [InlineData("blob:https://muse.ai/9f2c", true)]
+    [InlineData("blob:http://muse.ai/9f2c", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
     public void IsAcceptableUrl_OnlyHttpsAndDataImages(string? url, bool expected)
@@ -48,6 +50,110 @@ public class AvatarHelperTest
         Assert.False(AvatarHelper.IsAcceptableImage(null));
         Assert.False(AvatarHelper.IsAcceptableImage(new byte[AvatarHelper.MaxImageBytes + 1]));
     }
+
+    [Theory]
+    // 同图仅签名参数轮换，视为同一候选。
+    [InlineData("https://cdn.example.com/a.jpg?oh=1", "https://cdn.example.com/a.jpg?oh=2", true)]
+    [InlineData("https://cdn.example.com/a.jpg", "https://cdn.example.com/a.jpg#x", true)]
+    [InlineData("https://cdn.example.com/default.jpg", "https://cdn.example.com/real.jpg", false)]
+    [InlineData("https://cdn.example.com/a.jpg", "https://other.example.com/a.jpg", false)]
+    [InlineData("data:image/png;base64,AAA", "data:image/png;base64,AAA", true)]
+    [InlineData("data:image/png;base64,AAA", "data:image/png;base64,BBB", false)]
+    [InlineData(null, "https://cdn.example.com/a.jpg", false)]
+    [InlineData("https://cdn.example.com/a.jpg", "", false)]
+    public void SameAvatarCandidateUrl_IgnoresSignedQuery(string? a, string? b, bool expected)
+        => Assert.Equal(expected, AvatarHelper.SameAvatarCandidateUrl(a, b));
+
+    [Fact]
+    public void ShouldApplyCandidate_WaitsForSettledAvatar()
+    {
+        const string def = "https://cdn.example.com/default.jpg";
+        const string real = "https://cdn.example.com/real.jpg";
+        // 早期扫到默认头像：不落盘，哪怕与上一轮相同。
+        Assert.False(AvatarHelper.ShouldApplyCandidate(null, def, 1200, false));
+        Assert.False(AvatarHelper.ShouldApplyCandidate(def, def, 3200, false));
+        Assert.False(AvatarHelper.ShouldApplyCandidate(def, def, 6200, false));
+        // 等满确认时间且候选稳定：落盘（真默认头像的账号也能存上）。
+        Assert.True(AvatarHelper.ShouldApplyCandidate(def, def, 10200, false));
+        // 真实头像刚换上：等下一轮确认。
+        Assert.False(AvatarHelper.ShouldApplyCandidate(def, real, 10200, false));
+        Assert.True(AvatarHelper.ShouldApplyCandidate(real, real, 14200, false));
+        // 最后一轮取最新候选；无候选永不落盘。
+        Assert.True(AvatarHelper.ShouldApplyCandidate(def, real, 26200, true));
+        Assert.False(AvatarHelper.ShouldApplyCandidate(real, null, 26200, true));
+    }
+
+    [Fact]
+    public void GifDecoder_DecodesFramesAndDelays()
+    {
+        // PIL 生成的 4x4 双帧 GIF：红帧 100ms、绿帧 200ms。
+        var bytes = Convert.FromBase64String(
+            "R0lGODlhBAAEAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAABAAEAAAICQABCBxIsCCAgAAh+QQBFAABACwAAAAABAAEAIEAyAAAAAAAAAAAAAAICQABCBxIsCCAgAA7");
+        var animated = GifAnimationDecoder.TryDecode(bytes);
+        Assert.NotNull(animated);
+        Assert.Equal(4, animated!.Size);
+        Assert.Equal(2, animated.Frames.Count);
+        Assert.Equal(100, animated.Frames[0].DelayMs);
+        Assert.Equal(200, animated.Frames[1].DelayMs);
+        // BGRA：第一帧红、第二帧绿。
+        Assert.Equal(255, animated.Frames[0].Bgra[2]);
+        Assert.Equal(0, animated.Frames[0].Bgra[1]);
+        Assert.Equal(200, animated.Frames[1].Bgra[1]);
+        Assert.Equal(0, animated.Frames[1].Bgra[2]);
+    }
+
+    [Fact]
+    public void GifDecoder_RejectsStaticAndGarbage()
+    {
+        Assert.Null(GifAnimationDecoder.TryDecode(new byte[] { 1, 2, 3 }));
+        Assert.Null(GifAnimationDecoder.TryDecode(null));
+    }
+
+    [Fact]
+    public void IsAnimatedWebP_DetectsAnimChunk()
+    {
+        // PIL 生成的 4x4 双帧动图 WebP。
+        var bytes = Convert.FromBase64String(
+            "UklGRsoAAABXRUJQVlA4WAoAAAACAAAAAwAAAwAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAMAAAMAAGQAAANWUDggMgAAADABAJ0BKgQABAABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkwAAAAAAAAAAAABAAADAADIAAAAVlA4IDQAAAA0AQCdASoCAAQAAAAmJaAAA3AA/ukiH//3nz//ufP/+58/6M///yn7//I4//8jj/5QIAAA");
+        Assert.True(AvatarHelper.IsWebP(bytes));
+        Assert.True(AvatarHelper.IsAnimatedWebP(bytes));
+        Assert.False(AvatarHelper.IsAnimatedWebP(new byte[] { 1, 2, 3, 4 }));
+    }
+
+    [Fact]
+    public void WebPAnimation_SplitsFrames()
+    {
+        var bytes = Convert.FromBase64String(
+            "UklGRsoAAABXRUJQVlA4WAoAAAACAAAAAwAAAwAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAMAAAMAAGQAAANWUDggMgAAADABAJ0BKgQABAABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkwAAAAAAAAAAAABAAADAADIAAAAVlA4IDQAAAA0AQCdASoCAAQAAAAmJaAAA3AA/ukiH//3nz//ufP/+58/6M///yn7//I4//8jj/5QIAAA");
+        var split = WebPAnimation.TrySplitFrames(bytes);
+        Assert.NotNull(split);
+        Assert.Equal(4, split!.CanvasWidth);
+        Assert.Equal(2, split.Frames.Count);
+        Assert.Equal(100, split.Frames[0].DelayMs);
+        Assert.Equal(200, split.Frames[1].DelayMs);
+        Assert.True(AvatarHelper.IsWebP(split.Frames[0].WebPBytes));
+    }
+
+    [Fact]
+    public void AnimatedPng_RoundTrip()
+    {
+        // 8x8 红/绿 PNG（PIL 生成）。
+        var red = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP8z4AdMOEQH6QSAM1BAQ/oQeJvAAAAAElFTkSuQmCC");
+        var green = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAE0lEQVR4nGNkOMGAFTBhFx6sEgChuADYDZQqcQAAAABJRU5ErkJggg==");
+        var apng = AnimatedPng.Encode(new[] { red, green }, 150);
+        Assert.NotNull(apng);
+        Assert.True(AnimatedPng.IsAnimatedPng(apng));
+        var decoded = AnimatedPng.TryDecode(apng);
+        Assert.NotNull(decoded);
+        Assert.Equal(2, decoded!.Frames.Count);
+        Assert.Equal(150, decoded.Frames[0].DelayMs);
+    }
+
+    [Fact]
+    public void ScanScript_SkipsImagesStillLoading()
+        => Assert.Contains("!img.complete", AvatarHelper.ScanScript);
 
     [Fact]
     public void AccountJson_RoundTrip_AvatarManual()

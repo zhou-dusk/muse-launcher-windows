@@ -58,8 +58,8 @@ public sealed class AccountWebHost : IAsyncDisposable
     public event Action<AccountWebHost>? RendererFailed;
     public event Action<AccountWebHost, string>? CurrentUrlChanged;
     public event Action<AccountWebHost, string>? DownloadCompleted;
-    /// <summary>弹窗（Meta 账号中心/muse.ai）扫描到的邮箱/头像候选原始 JSON，供回填当前账号。</summary>
-    public event Action<AccountWebHost, string, string>? ProfileCandidatesFound;
+    /// <summary>弹窗（Meta 账号中心/muse.ai）扫描到的邮箱/头像候选原始 JSON 与本轮扫描距导航完成的毫秒数，供回填当前账号。</summary>
+    public event Action<AccountWebHost, string, string, int>? ProfileCandidatesFound;
 
     internal AccountWebHost(long accountId, string profileDirectory, WebView2 control)
     {
@@ -199,9 +199,10 @@ public sealed class AccountWebHost : IAsyncDisposable
         try
         {
             popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested,
-                (emailRaw, avatarRaw) =>
+                (emailRaw, avatarRaw, scanElapsedMs) =>
                 {
-                    if (!disposing) ProfileCandidatesFound?.Invoke(this, emailRaw, avatarRaw);
+                    if (!disposing)
+                        ProfileCandidatesFound?.Invoke(this, emailRaw, avatarRaw, scanElapsedMs);
                 });
             var owner = Window.GetWindow(Control);
             if (owner != null) popup.Owner = owner;
@@ -729,7 +730,9 @@ public sealed class AccountWebHost : IAsyncDisposable
     /// <summary>
     /// 隐藏 WebView（同环境、同 Cookie/代理，不显示、不点击设置）加载 Meta 账号中心
     /// 页面并扫描登录邮箱与头像候选。仅在主页面识别不到且邮箱/头像为空时由调用方触发；
-    /// 超时/跳转登录页/失败静默返回 ("[]","[]")。头像图片字节随后由调用方在主页面上下文取回。
+    /// 头像扫两轮（间隔 2.5 秒），候选变化说明真实头像刚换上，再等 3 秒扫第三轮取最新，
+    /// 避免把先渲染的默认头像当结果。超时/跳转登录页/失败静默返回 ("[]","[]")。
+    /// 头像图片字节随后由调用方在主页面上下文取回。
     /// </summary>
     public async Task<(string EmailRaw, string AvatarRaw)> EvalAccountsCenterProfileCandidatesAsync(
         CancellationToken cancellationToken)
@@ -761,6 +764,18 @@ public sealed class AccountWebHost : IAsyncDisposable
                 && !MuseUrlHelper.IsMetaPage(url)) return ("[]", "[]");
             var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
             var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            var firstBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
+            await Task.Delay(2500, cancellationToken);
+            emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+            avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            var secondBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
+            if (!AvatarHelper.SameAvatarCandidateUrl(firstBest?.Url, secondBest?.Url)
+                && secondBest != null)
+            {
+                await Task.Delay(3000, cancellationToken);
+                emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+                avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            }
             return (emailRaw, avatarRaw);
         }
         catch { return ("[]", "[]"); }

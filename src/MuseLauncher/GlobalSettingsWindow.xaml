@@ -53,6 +53,37 @@
             </DockPanel>
         </Border>
 
+        <!-- 动态头像 -->
+        <Border x:Name="CardAnimated" Background="#FFFFFF" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="BtnAnimatedToggle" DockPanel.Dock="Right" Content="关闭" Style="{StaticResource SmallBtn}"
+                        VerticalAlignment="Center" Click="OnAnimatedToggleClick"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="LblAnimated" Text="动态头像" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock x:Name="SubAnimated" Text="当前：开启（动图头像循环播放）"
+                               Foreground="#6E6E73" FontSize="11.5" Margin="0,3,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- 头像大小 -->
+        <Border x:Name="CardAvatarSize" Background="#FFFFFF" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BtnAvatarSmall" Content="小" Style="{StaticResource SmallBtn}"
+                            Margin="0,0,6,0" Click="OnAvatarSmallClick"/>
+                    <Button x:Name="BtnAvatarMedium" Content="中" Style="{StaticResource SmallBtn}"
+                            Margin="0,0,6,0" Click="OnAvatarMediumClick"/>
+                    <Button x:Name="BtnAvatarLarge" Content="大" Style="{StaticResource SmallBtn}"
+                            Click="OnAvatarLargeClick"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                    <TextBlock x:Name="LblAvatarSize" Text="头像大小" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock x:Name="SubAvatarSize" Text="左侧头像栏大小，中 / 大档在头像下方显示名字"
+                               Foreground="#6E6E73" FontSize="11.5" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
 
         <!-- 侧栏背景 -->
         <Border x:Name="CardBackground" Background="#FFFFFF" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">

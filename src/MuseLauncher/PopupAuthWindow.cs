@@ -16,13 +16,15 @@ public sealed class PopupAuthWindow : Window
     private readonly WebView2 webView = new();
     private readonly CoreWebView2Environment environment;
     private readonly Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth;
-    private readonly Action<string, string>? onProfileCandidates;
+    private readonly Action<string, string, int>? onProfileCandidates;
     private bool closed;
+    // 资料扫描代次：新导航开始新一轮，旧轮次自动失效，避免多轮交错回填。
+    private int profileScanGeneration;
 
     public PopupAuthWindow(
         CoreWebView2Environment environment,
         Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth = null,
-        Action<string, string>? onProfileCandidates = null)
+        Action<string, string, int>? onProfileCandidates = null)
     {
         this.environment = environment;
         this.onBasicAuth = onBasicAuth;
@@ -89,13 +91,14 @@ public sealed class PopupAuthWindow : Window
             if (!closed) Close();
         };
         // Meta 账号中心 / muse.ai 弹窗加载完成时扫描登录邮箱与头像并回填当前账号；
-        // 连接器等第三方授权页不扫，避免误认他人邮箱/头像。SPA 渲染可能较晚，扫两次。
+        // 连接器等第三方授权页不扫，避免误认他人邮箱/头像。页面先渲染默认头像、
+        // 真实头像随后换上，故延迟扫三轮，由回填方等候选稳定后才保存头像。
         core.NavigationCompleted += (_, e) =>
         {
             if (closed || !e.IsSuccess || onProfileCandidates == null) return;
             var url = core.Source ?? "";
             if (!MuseUrlHelper.IsMetaAccountsCenterPage(url) && !MuseUrlHelper.IsMusePage(url)) return;
-            _ = ScanProfileCandidatesAsync(core);
+            _ = ScanProfileCandidatesAsync(core, ++profileScanGeneration);
         };
         core.DocumentTitleChanged += (_, _) =>
         {
@@ -105,17 +108,20 @@ public sealed class PopupAuthWindow : Window
         return core;
     }
 
-    private async Task ScanProfileCandidatesAsync(CoreWebView2 core)
+    private async Task ScanProfileCandidatesAsync(CoreWebView2 core, int generation)
     {
-        foreach (var delayMs in new[] { 1200, 3500 })
+        var elapsedMs = 0;
+        foreach (var delayMs in new[] { 1200, 3500, 4000 })
         {
             try
             {
                 await Task.Delay(delayMs);
-                if (closed) return;
+                elapsedMs += delayMs;
+                if (closed || generation != profileScanGeneration) return;
                 var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
                 var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
-                if (!closed) onProfileCandidates?.Invoke(emailRaw, avatarRaw);
+                if (!closed && generation == profileScanGeneration)
+                    onProfileCandidates?.Invoke(emailRaw, avatarRaw, elapsedMs);
             }
             catch { return; }
         }

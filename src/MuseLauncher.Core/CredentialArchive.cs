@@ -158,7 +158,7 @@ public static class CredentialArchive
             else
             {
                 if (account.AvatarImage.Length is 0 or > MaximumAvatarBytes ||
-                    !(account.AvatarExtension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+                    !(account.AvatarExtension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
                     throw InvalidContent();
                 totalAvatarBytes += account.AvatarImage.Length;
                 if ((totalAvatarBytes + 2) / 3 * 4 > MaximumPayloadBytes) throw InvalidContent();

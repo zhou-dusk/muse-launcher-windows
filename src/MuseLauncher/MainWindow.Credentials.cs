@@ -585,6 +585,9 @@ public partial class MainWindow
 
     private static void ValidateAvatar(byte[] bytes)
     {
+        // 动图 GIF/WebP 按结构校验（系统 WIC 未必能解 WebP），静态图走 BitmapImage 解码。
+        if (GifAnimationDecoder.TryDecode(bytes) != null || AvatarHelper.IsAnimatedWebP(bytes))
+            return;
         try
         {
             using var stream = new MemoryStream(bytes, writable: false);
