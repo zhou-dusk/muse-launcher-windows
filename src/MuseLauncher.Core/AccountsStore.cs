@@ -351,6 +351,50 @@ public sealed class AccountsStore
         }
     }
 
+    /// <summary>写入额度抓取结果缓存；值无变化只更新抓取时间不落盘。返回是否更新显示值。</summary>
+    public bool TrySetQuota(long id, QuotaHelper.Result result)
+    {
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0) return false;
+            var current = accounts[index];
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (current.QuotaPercentUsed == result.PercentUsed
+                && current.QuotaResetsAt == result.ResetsAt
+                && current.QuotaExtraLabel == result.ExtraLabel)
+            {
+                current.QuotaFetchedAt = now;
+                return false;
+            }
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].QuotaPercentUsed = result.PercentUsed;
+            candidate[index].QuotaResetsAt = result.ResetsAt;
+            candidate[index].QuotaExtraLabel = result.ExtraLabel;
+            candidate[index].QuotaFetchedAt = now;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
+    /// <summary>额度接口 action ID 缓存（站点发版后失效，抓取失败自动重新发现）。</summary>
+    public string GetQuotaActionId()
+    {
+        lock (gate)
+        {
+            var value = (prefs.GetString("quotaActionId", "") ?? "").Trim();
+            return QuotaHelper.IsValidActionId(value) ? value : "";
+        }
+    }
+    public void SetQuotaActionId(string? value)
+    {
+        lock (gate)
+        {
+            if (QuotaHelper.IsValidActionId(value))
+                prefs.PutString("quotaActionId", value!.Trim());
+        }
+    }
+
     public void SetLogged(long id, bool logged)
     {
         lock (gate)

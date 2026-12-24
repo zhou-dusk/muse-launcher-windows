@@ -47,6 +47,23 @@ public class Account
     /// <summary>登录态：运行时从 Cookie 探测，不持久化</summary>
     public bool Logged { get; set; }
 
+    /// <summary>周额度已用百分比缓存（0-100）；null = 尚未抓取。仅本地显示，不随导入导出迁移。</summary>
+    public double? QuotaPercentUsed { get; set; }
+
+    /// <summary>周额度重置时间（Unix 秒）；0 = 未知。</summary>
+    public long QuotaResetsAt { get; set; }
+
+    /// <summary>额外额度文案（如站点返回的 topup 标签）；空 = 未知。</summary>
+    public string QuotaExtraLabel { get; set; } = "";
+
+    /// <summary>额度抓取时间（Unix 毫秒）；0 = 尚未抓取。</summary>
+    public long QuotaFetchedAt { get; set; }
+
+    /// <summary>周额度剩余百分比（四舍五入）；无缓存返回 null。</summary>
+    public int? QuotaRemainingPercent => QuotaPercentUsed is double used
+        ? (int)Math.Round(Math.Clamp(100 - used, 0, 100))
+        : null;
+
     public Account Clone() => new(Id, Name)
     {
         Avatar = Avatar,
@@ -60,5 +77,9 @@ public class Account
         EmailManual = EmailManual,
         Tags = new List<string>(Tags),
         Logged = Logged,
+        QuotaPercentUsed = QuotaPercentUsed,
+        QuotaResetsAt = QuotaResetsAt,
+        QuotaExtraLabel = QuotaExtraLabel,
+        QuotaFetchedAt = QuotaFetchedAt,
     };
 }

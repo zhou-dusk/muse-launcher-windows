@@ -33,6 +33,10 @@ public static class AccountJsonCodec
                 ["emailManual"] = account.EmailManual && EmailHelper.IsValid(account.Email),
                 ["forceProxy"] = account.ForceProxy,
                 ["tags"] = account.Tags,
+                ["quotaPercentUsed"] = account.QuotaPercentUsed,
+                ["quotaResetsAt"] = account.QuotaResetsAt,
+                ["quotaExtraLabel"] = account.QuotaExtraLabel,
+                ["quotaFetchedAt"] = account.QuotaFetchedAt,
             };
             if (!string.IsNullOrWhiteSpace(account.AvatarImage))
                 entry["avatarImage"] = account.AvatarImage.Trim();
@@ -142,6 +146,22 @@ public static class AccountJsonCodec
                         account.EmailManual = true;
                     if (item.TryGetProperty("forceProxy", out var force) && force.ValueKind == JsonValueKind.True)
                         account.ForceProxy = true;
+                    if (item.TryGetProperty("quotaPercentUsed", out var quotaUsed)
+                        && quotaUsed.ValueKind == JsonValueKind.Number
+                        && quotaUsed.TryGetDouble(out var quotaUsedValue)
+                        && quotaUsedValue is >= 0 and <= 100)
+                        account.QuotaPercentUsed = quotaUsedValue;
+                    if (item.TryGetProperty("quotaResetsAt", out var quotaReset)
+                        && quotaReset.ValueKind == JsonValueKind.Number
+                        && quotaReset.TryGetInt64(out var quotaResetValue) && quotaResetValue > 0)
+                        account.QuotaResetsAt = quotaResetValue;
+                    if (item.TryGetProperty("quotaExtraLabel", out var quotaExtra)
+                        && quotaExtra.ValueKind == JsonValueKind.String)
+                        account.QuotaExtraLabel = (quotaExtra.GetString() ?? "").Trim();
+                    if (item.TryGetProperty("quotaFetchedAt", out var quotaFetched)
+                        && quotaFetched.ValueKind == JsonValueKind.Number
+                        && quotaFetched.TryGetInt64(out var quotaFetchedValue) && quotaFetchedValue > 0)
+                        account.QuotaFetchedAt = quotaFetchedValue;
                     if (item.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var tag in tags.EnumerateArray())

@@ -71,6 +71,22 @@ internal static class LucideIcons
     public static FrameworkElement Create(string name, double size, Brush stroke)
     {
         var grid = new Grid { Width = size, Height = size, IsHitTestVisible = false };
+        // 竖三点菜单：实心圆点（描边小圆渲染不清，2026-12-24 换图标定版）。
+        if (name == "ellipsis-vertical")
+        {
+            var dot = Math.Max(3, size * 0.19);
+            foreach (var y in new[] { 0.18, 0.5, 0.82 })
+            {
+                grid.Children.Add(new Ellipse
+                {
+                    Width = dot, Height = dot, Fill = stroke,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, size * y - dot / 2, 0, 0),
+                });
+            }
+            return grid;
+        }
         if (!Paths.TryGetValue(name, out var paths)) return grid;
         foreach (var data in paths)
         {

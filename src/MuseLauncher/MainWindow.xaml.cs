@@ -39,6 +39,9 @@ public partial class MainWindow : Window
     // 弹窗路径上一轮头像候选（按账号），与本轮相同且等满确认时间才落盘，
     // 避免把页面先渲染的默认头像存成账号头像。
     private readonly Dictionary<long, string> popupAvatarCandidate = new();
+    // 额度抓取进行中标记与上次抓取时间（10 秒防重复，点进账号刷新）。
+    private readonly HashSet<long> quotaProbeInFlight = new();
+    private readonly Dictionary<long, long> quotaProbeAt = new();
     private readonly string profilesRoot;
     private readonly string avatarDirectory;
     private readonly string appDataDir;
@@ -1131,7 +1134,11 @@ public partial class MainWindow : Window
                 if (logged)
                 {
                     // 每次点进账号（切换/页面加载完成）重新读取登录邮箱并更新显示。
-                    if (emailProbe) _ = TryAutoDetectProfileAsync(host);
+                    if (emailProbe)
+                    {
+                        _ = TryAutoDetectProfileAsync(host);
+                        _ = TryFetchQuotaAsync(host);
+                    }
                 }
                 else ClearEmailWhenLoggedOut(host.AccountId);
             }
@@ -1147,6 +1154,41 @@ public partial class MainWindow : Window
             if (store.ClearEmail(id) && editId < 0 && confirmDelId < 0) RenderAccounts();
         }
         catch (Exception ex) { Log.I("MuseAuth", $"email clear failed id={id} type={ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// 周额度抓取：点进已登录账号时刷新（10 秒防重复），同源接口见 QuotaHelper。
+    /// 失败静默保留旧缓存；未登录不抓取、界面不显示额度。
+    /// </summary>
+    private async Task TryFetchQuotaAsync(AccountWebHost host)
+    {
+        var id = host.AccountId;
+        if (closing || host.IsDisposed) return;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (quotaProbeAt.TryGetValue(id, out var last) && now - last < 10_000) return;
+        if (!quotaProbeInFlight.Add(id)) return;
+        quotaProbeAt[id] = now;
+        try
+        {
+            await Task.Delay(1500, lifetime.Token);
+            if (closing || host.IsDisposed || !sessions.IsRegistered(id, host)) return;
+            if (!MuseUrlHelper.IsMusePage(host.CurrentUrl)) return;
+            var raw = await host.EvalQuotaAsync(store.GetQuotaActionId());
+            var result = QuotaHelper.Parse(raw);
+            if (result == null)
+            {
+                Log.I("MuseAuth", $"quota fetch failed id={id}");
+                return;
+            }
+            if (result.ActionId.Length > 0) store.SetQuotaActionId(result.ActionId);
+            var changed = store.TrySetQuota(id, result);
+            Log.I("MuseAuth",
+                $"quota fetched id={id} remaining={100 - result.PercentUsed:0}% changed={changed}");
+            if (changed && editId < 0 && confirmDelId < 0) RenderAccounts();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.I("MuseAuth", $"quota probe unavailable id={id} type={ex.GetType().Name}"); }
+        finally { quotaProbeInFlight.Remove(id); }
     }
 
     /// <summary>
@@ -1503,7 +1545,12 @@ public partial class MainWindow : Window
     {
         var active = account.Id == store.GetCurrentId();
         var spec = AvatarRailSpec;
-        var container = new Grid { Width = spec.RailWidth, Height = spec.ItemHeight, Margin = new Thickness(0, 2, 0, 2), Cursor = Cursors.Hand, ToolTip = account.Name };
+        var container = new Grid
+        {
+            Width = spec.RailWidth, Height = spec.ItemHeight, Margin = new Thickness(0, 2, 0, 2),
+            Cursor = Cursors.Hand,
+            ToolTip = account.Name,
+        };
 
         // 左侧当前会话高亮指示条（日夜模式均清晰可见）
         if (active)
@@ -1540,17 +1587,27 @@ public partial class MainWindow : Window
             Background = active ? sbRowActiveBg : Brushes.Transparent,
             Child = AvatarStore.MakeAvatarTile(spec.Tile, account.Avatar, account.AvatarImage, palette, account.Color, index),
         });
+        // 登录状态点在右上角（A1 定版），右下角留给额度圆圈徽标。
         avatarHost.Children.Add(new Border
         {
             Width = 11,
             Height = 11,
             CornerRadius = new CornerRadius(5.5),
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
+            VerticalAlignment = VerticalAlignment.Top,
             Background = account.Logged ? palette.StatusLogged : palette.StatusOffline,
             BorderBrush = Brushes.White,
             BorderThickness = new Thickness(1.8),
         });
+        // 未登录不显示额度徽标。
+        if (account.Logged)
+        {
+            var badge = MakeQuotaBadge(account, spec.Tile switch { >= 64 => 26, >= 48 => 22, _ => 19 });
+            badge.HorizontalAlignment = HorizontalAlignment.Right;
+            badge.VerticalAlignment = VerticalAlignment.Bottom;
+            badge.Margin = new Thickness(0, 0, -4, -4);
+            avatarHost.Children.Add(badge);
+        }
         container.Children.Add(avatarHost);
         if (spec.ShowName)
         {
@@ -1571,6 +1628,137 @@ public partial class MainWindow : Window
         container.MouseLeftButtonUp += async (_, e) => { e.Handled = true; await SwitchTo(account.Id, animate: true); };
         container.ContextMenu = MakeAccountContextMenu(account);
         return container;
+    }
+
+    /// <summary>额度极细圈徽标（A1+22px 中圈定版）：无轨道无描边，灰弧、剩 ≤10% 砖红、无缓存 --。</summary>
+    private static Grid MakeQuotaBadge(Account account, double size)
+    {
+        var remaining = account.QuotaRemainingPercent;
+        var color = remaining is <= 10
+            ? Appearance.Solid("#BE6E64") : Appearance.Solid("#A8A29E");
+        var grid = new Grid { Width = size, Height = size };
+        // 极细圈定版（2026-12-24 选版）：白底无描边、无轨道，只剩细弧+数字。
+        grid.Children.Add(new System.Windows.Shapes.Ellipse { Fill = Brushes.White });
+        var inset = 1.5;
+        if (remaining is > 0)
+        {
+            var radius = (size - inset * 2) / 2;
+            var center = size / 2;
+            var sweep = Math.Min(remaining.Value, 100) / 100.0 * 360;
+            var start = new Point(center, center - radius);
+            var endAngle = (-90 + sweep) * Math.PI / 180;
+            var end = new Point(
+                center + radius * Math.Cos(endAngle),
+                center + radius * Math.Sin(endAngle));
+            var figure = new PathFigure { StartPoint = start, IsClosed = false };
+            if (sweep >= 359.9)
+            {
+                figure.Segments.Add(new ArcSegment(
+                    new Point(center, center + radius), new Size(radius, radius),
+                    0, false, SweepDirection.Clockwise, true));
+                figure.Segments.Add(new ArcSegment(
+                    start, new Size(radius, radius),
+                    0, false, SweepDirection.Clockwise, true));
+            }
+            else
+            {
+                figure.Segments.Add(new ArcSegment(
+                    end, new Size(radius, radius),
+                    0, sweep > 180, SweepDirection.Clockwise, true));
+            }
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+            grid.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = geometry,
+                Stroke = color,
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+            });
+        }
+        grid.Children.Add(new TextBlock
+        {
+            Text = QuotaHelper.RemainingText(account),
+            FontSize = size >= 22 ? 9.5 : 8.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = color,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return grid;
+    }
+
+    /// <summary>展开列表额度条（A 紧凑列表定版）：纯横向进度条，灰条、剩 ≤10% 砖红。</summary>
+    private static Border MakeQuotaBarRow(Account account)
+    {
+        var remaining = account.QuotaRemainingPercent;
+        var color = remaining is <= 10
+            ? Appearance.Solid("#BE6E64") : Appearance.Solid("#A8A29E");
+        var track = new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = Appearance.Solid("#E7E5E4"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (remaining is > 0)
+        {
+            var fillGrid = new Grid();
+            fillGrid.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = new GridLength(Math.Min(remaining.Value, 100), GridUnitType.Star),
+            });
+            fillGrid.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = new GridLength(100 - Math.Min(remaining.Value, 100), GridUnitType.Star),
+            });
+            var fill = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Background = color,
+                MinWidth = 6,
+            };
+            Grid.SetColumn(fill, 0);
+            fillGrid.Children.Add(fill);
+            track.Child = fillGrid;
+        }
+        track.Margin = new Thickness(0, 6, 0, 0);
+        return track;
+    }
+
+    /// <summary>展开列表右侧额度列：剩 X% + 重置日期（直显，无悬浮提示）。</summary>
+    private static StackPanel MakeQuotaSideColumn(Account account, Brush muted)
+    {
+        var remaining = account.QuotaRemainingPercent;
+        var color = remaining is <= 10
+            ? Appearance.Solid("#BE6E64") : Appearance.Solid("#A8A29E");
+        var panel = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        panel.Children.Add(new TextBlock
+        {
+            Text = remaining is int value ? $"剩{value}%" : "剩--%",
+            FontSize = 13,
+            FontWeight = FontWeights.Bold,
+            Foreground = remaining == null ? muted : color,
+            TextAlignment = TextAlignment.Right,
+        });
+        if (account.QuotaResetsAt > 0)
+        {
+            var reset = DateTimeOffset.FromUnixTimeSeconds(account.QuotaResetsAt).ToLocalTime();
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"{reset:MM-dd} 重置",
+                FontSize = 11,
+                Foreground = muted,
+                TextAlignment = TextAlignment.Right,
+                Margin = new Thickness(0, 2, 0, 0),
+            });
+        }
+        return panel;
     }
 
     private FrameworkElement MakeDrawerRow(Account account, int index = -1)
@@ -1638,18 +1826,36 @@ public partial class MainWindow : Window
             return row;
         }
         Button? btnMore = null;
-        btnMore = MakeIconBtn("ellipsis", Strings.CdMoreActions, () => OpenContextMenuAt(btnMore!, MakeAccountContextMenu(account)));
+        btnMore = MakeIconBtn("ellipsis-vertical", "", () => OpenContextMenuAt(btnMore!, MakeAccountContextMenu(account)));
+        btnMore.Background = Brushes.Transparent;
+        btnMore.Width = 26;
         dock.Children.Add(btnMore);
+        if (account.Logged)
+        {
+            var side = MakeQuotaSideColumn(account, rowMuted);
+            DockPanel.SetDock(side, Dock.Right);
+            dock.Children.Add(side);
+        }
         dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette, account.Color, index));
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-        info.Children.Add(new TextBlock
+        var nameLine = new TextBlock
         {
-            Text = account.Name,
             Foreground = rowFg,
             FontSize = 14,
             FontWeight = FontWeights.Bold,
             TextTrimming = TextTrimming.CharacterEllipsis,
-        });
+        };
+        nameLine.Inlines.Add(account.Name);
+        if (!string.IsNullOrWhiteSpace(account.Role))
+        {
+            nameLine.Inlines.Add(new System.Windows.Documents.Run("  " + account.Role)
+            {
+                FontSize = 11.5,
+                FontWeight = FontWeights.Normal,
+                Foreground = rowMuted,
+            });
+        }
+        info.Children.Add(nameLine);
         var status = new TextBlock
         {
             Foreground = rowMuted,
@@ -1660,10 +1866,10 @@ public partial class MainWindow : Window
         status.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = account.Logged ? palette.StatusLogged : palette.StatusOffline });
         status.Inlines.Add(!account.Logged ? Strings.StatusNotLogged
             : account.Email.Length > 0 ? account.Email : Strings.StatusEmailMissing);
-        if (!string.IsNullOrWhiteSpace(account.Role))
-            status.Inlines.Add(" · " + account.Role);
-        status.ToolTip = account.Logged && account.Email.Length > 0 ? account.Email : null;
         info.Children.Add(status);
+        // 未登录不显示额度行。
+        if (account.Logged)
+            info.Children.Add(MakeQuotaBarRow(account));
         dock.Children.Add(info);
         AttachAccountOrderHandlers(row, account);
         row.MouseLeftButtonUp += async (_, e) =>
@@ -1761,7 +1967,7 @@ public partial class MainWindow : Window
         {
             Style = (Style)Resources["IconButtonSm"],
             Background = sbButtonBg,
-            ToolTip = tooltip,
+            ToolTip = tooltip.Length > 0 ? tooltip : null,
             Content = LucideIcons.Create(icon, 16, sbSecondary),
             Margin = new Thickness(5, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,

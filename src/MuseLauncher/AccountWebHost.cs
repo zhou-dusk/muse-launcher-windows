@@ -786,6 +786,10 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    /// <summary>页面内同源抓取周额度，返回 JSON 字符串；失败静默返回空串。</summary>
+    public Task<string> EvalQuotaAsync(string? cachedActionId) =>
+        EvalAsyncExpressionAsync(QuotaHelper.BuildFetchScript(cachedActionId));
+
     /// <summary>诊断只输出 localStorage 键和 cookie 名，不记录 cookie 值。</summary>
     public Task<string> EvalAuthStateAsync() => Core.ExecuteScriptAsync(
         "(function(){try{return JSON.stringify({storageKeys:Object.keys(localStorage),"
