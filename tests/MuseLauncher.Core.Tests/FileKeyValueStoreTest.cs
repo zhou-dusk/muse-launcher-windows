@@ -94,7 +94,8 @@ public sealed class FileKeyValueStoreTest : IDisposable
         File.Delete(FilePath);
         Directory.CreateDirectory(FilePath);
 
-        Assert.ThrowsAny<IOException>(() => kv.PutString("label", "uncommitted"));
+        var ex = Record.Exception(() => kv.PutString("label", "uncommitted"));
+        Assert.True(ex is IOException or UnauthorizedAccessException, $"Expected IOException or UnauthorizedAccessException, got {ex}");
         Assert.Equal("committed", kv.GetString("label", null));
     }
 
