@@ -125,7 +125,8 @@ public partial class MainWindow
             if (selected.Count == 0) throw new InvalidDataException(Strings.CredNoAccounts);
             progress.Report(Strings.CredStatusCollecting);
             var config = AccountConfigTransfer.BuildConfigBundle(
-                selected, request.IncludeSettings ? CurrentSettings() : null, LoadAvatarBytes);
+                selected, request.IncludeSettings ? CurrentSettings() : null,
+                request.IncludeAvatars ? LoadAvatarBytes : null);
             await Task.Run(() => WriteCredentialFile(path,
                 System.Text.Encoding.UTF8.GetBytes(AccountConfigTransfer.ToJson(config))));
             return Strings.F(nameof(Strings.CredExportConfigDoneFmt), selected.Count);
@@ -157,7 +158,7 @@ public partial class MainWindow
                     Email = account.Email, EmailManual = account.EmailManual, Tags = new(account.Tags),
                     AvatarManual = account.AvatarManual && account.AvatarImage.Length > 0,
                 };
-                if (account.AvatarImage.Length > 0)
+                if (request.IncludeAvatars && account.AvatarImage.Length > 0)
                 {
                     var file = new FileInfo(account.AvatarImage);
                     if (!file.Exists || file.Length > 5 * 1024 * 1024)

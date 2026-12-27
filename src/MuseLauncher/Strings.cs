@@ -454,6 +454,8 @@ public static class Strings
     public static string CredTypeConfig => T(nameof(CredTypeConfig));
     public static string CredTypeConfigSub => T(nameof(CredTypeConfigSub));
     public static string CredSelectAccountsFmt => T(nameof(CredSelectAccountsFmt));
+    public static string CredIncludeAvatars => T(nameof(CredIncludeAvatars));
+    public static string CredIncludeAvatarsSub => T(nameof(CredIncludeAvatarsSub));
     public static string CredIncludeSettings => T(nameof(CredIncludeSettings));
     public static string CredIncludeSettingsSub => T(nameof(CredIncludeSettingsSub));
     public static string CredErrNoSelection => T(nameof(CredErrNoSelection));
@@ -928,6 +930,8 @@ public static class Strings
         [nameof(CredTypeConfig)] = "仅账号配置 .json",
         [nameof(CredTypeConfigSub)] = "名称/角色/标签/顺序/头像，不含登录态与代理密码，可分享备份",
         [nameof(CredSelectAccountsFmt)] = "选择账号（{0}/{1}）",
+        [nameof(CredIncludeAvatars)] = "同时导出头像图片",
+        [nameof(CredIncludeAvatarsSub)] = "默认不导出，文件更小；导入后自动读取头像",
         [nameof(CredIncludeSettings)] = "同时导出全局设置",
         [nameof(CredIncludeSettingsSub)] = "主题 / 语言 / 下载目录",
         [nameof(CredErrNoSelection)] = "请至少勾选一个账号。",
@@ -1512,6 +1516,8 @@ public static class Strings
         [nameof(CredTypeConfig)] = "Account config only .json",
         [nameof(CredTypeConfigSub)] = "Name/role/tags/order/avatar; no sessions or proxy passwords; safe to share",
         [nameof(CredSelectAccountsFmt)] = "Select accounts ({0}/{1})",
+        [nameof(CredIncludeAvatars)] = "Also export avatar images",
+        [nameof(CredIncludeAvatarsSub)] = "Off by default for a smaller file; avatars re-fetch after import",
         [nameof(CredIncludeSettings)] = "Also export global settings",
         [nameof(CredIncludeSettingsSub)] = "Theme / language / download folder",
         [nameof(CredErrNoSelection)] = "Select at least one account.",

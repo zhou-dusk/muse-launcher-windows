@@ -10,7 +10,7 @@ namespace MuseLauncher;
 
 internal sealed record ExportRequest(
     string Path, string Passphrase, IReadOnlyList<long> AccountIds,
-    bool IncludeSettings, bool ConfigOnly);
+    bool IncludeSettings, bool ConfigOnly, bool IncludeAvatars = false);
 
 internal sealed record ImportPreviewItem(
     int Index, string Name, string Role, bool HasLogin, bool HasConflict);
@@ -100,6 +100,7 @@ public partial class CredentialsWindow : Window
         TypeFullSub.Foreground = palette.MutedText;
         TypeConfigSub.Foreground = palette.MutedText;
         IncludeSettingsSub.Foreground = palette.MutedText;
+        IncludeAvatarsSub.Foreground = palette.MutedText;
         DropSubText.Foreground = palette.MutedText;
         BackupSubText.Foreground = palette.MutedText;
         PreviewEmptyText.Foreground = palette.MutedText;
@@ -157,6 +158,8 @@ public partial class CredentialsWindow : Window
         TypeFullSub.Text = Strings.CredTypeFullSub;
         TypeConfig.Content = Strings.CredTypeConfig;
         TypeConfigSub.Text = Strings.CredTypeConfigSub;
+        IncludeAvatarsCheck.Content = Strings.CredIncludeAvatars;
+        IncludeAvatarsSub.Text = Strings.CredIncludeAvatarsSub;
         IncludeSettingsCheck.Content = Strings.CredIncludeSettings;
         IncludeSettingsSub.Text = Strings.CredIncludeSettingsSub;
         DropHintText.Text = Strings.CredDropHint;
@@ -365,7 +368,8 @@ public partial class CredentialsWindow : Window
             }
             await RunExportAsync(new ExportRequest(
                 dialog.FileName, passphrase, ids,
-                IncludeSettingsCheck.IsChecked == true, ConfigOnly));
+                IncludeSettingsCheck.IsChecked == true, ConfigOnly,
+                IncludeAvatarsCheck.IsChecked == true));
             return;
         }
 
