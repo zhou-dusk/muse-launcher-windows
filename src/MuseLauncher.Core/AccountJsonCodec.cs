@@ -32,6 +32,7 @@ public static class AccountJsonCodec
                 ["email"] = EmailHelper.Normalize(account.Email),
                 ["emailManual"] = account.EmailManual && EmailHelper.IsValid(account.Email),
                 ["forceProxy"] = account.ForceProxy,
+                ["pinned"] = account.Pinned,
                 ["tags"] = account.Tags,
                 ["quotaPercentUsed"] = account.QuotaPercentUsed,
                 ["quotaResetsAt"] = account.QuotaResetsAt,
@@ -162,6 +163,8 @@ public static class AccountJsonCodec
                         && quotaFetched.ValueKind == JsonValueKind.Number
                         && quotaFetched.TryGetInt64(out var quotaFetchedValue) && quotaFetchedValue > 0)
                         account.QuotaFetchedAt = quotaFetchedValue;
+                    if (item.TryGetProperty("pinned", out var pinned) && pinned.ValueKind == JsonValueKind.True)
+                        account.Pinned = true;
                     if (item.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var tag in tags.EnumerateArray())

@@ -178,11 +178,20 @@
                             <!-- 添加账号按钮行 -->
                             <Grid Margin="0,0,0,7">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="1.35*"/>
+                                    <ColumnDefinition Width="86"/>
                                     <ColumnDefinition Width="6"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Border x:Name="BtnAddAccount" Grid.Column="0" Grid.ColumnSpan="3" Background="#FFFFFF"
+                                <Border x:Name="BtnSortAccounts" Grid.Column="0" Background="#FFFFFF"
+                                        CornerRadius="14" Padding="8,8" Cursor="Hand"
+                                        MouseLeftButtonUp="OnSortAccountsClick" ToolTip="账号排序方式">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <ContentControl x:Name="SortIconHost" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="SortLabel" Text="排序" Foreground="#1D1D1F"
+                                                   FontSize="12" FontWeight="Bold" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="BtnAddAccount" Grid.Column="2" Background="#FFFFFF"
                                         CornerRadius="14" Padding="8,8" Cursor="Hand"
                                         MouseLeftButtonUp="OnAddAccountClick" ToolTip="新开一个独立无痕的 muse.ai 页面">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">

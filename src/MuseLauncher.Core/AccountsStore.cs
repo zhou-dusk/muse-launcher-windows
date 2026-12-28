@@ -136,6 +136,7 @@ public sealed class AccountsStore
                 Role = draft.Role,
                 Email = EmailHelper.Normalize(draft.Email),
                 EmailManual = draft.EmailManual && EmailHelper.IsValid(draft.Email),
+                Pinned = draft.Pinned,
                 Tags = new List<string>(draft.Tags),
             };
             var candidate = accounts.Select(account => account.Clone()).ToList();
@@ -176,6 +177,7 @@ public sealed class AccountsStore
                     Role = draft.Role,
                     Email = EmailHelper.Normalize(draft.Email),
                     EmailManual = draft.EmailManual && EmailHelper.IsValid(draft.Email),
+                    Pinned = draft.Pinned,
                     Tags = new List<string>(draft.Tags),
                     Logged = false,
                 });
@@ -402,6 +404,29 @@ public sealed class AccountsStore
             var account = accounts.FirstOrDefault(account => account.Id == id);
             if (account != null) account.Logged = logged;
         }
+    }
+
+    /// <summary>置顶/取消置顶；无变化不落盘。</summary>
+    public void SetPinned(long id, bool pinned)
+    {
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || accounts[index].Pinned == pinned) return;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].Pinned = pinned;
+            Persist(candidate, nextId, currentId);
+        }
+    }
+
+    /// <summary>账号排序模式：resetQuota（默认）/ custom。</summary>
+    public string GetAccountSortMode()
+    {
+        lock (gate) return AccountOrdering.NormalizeMode(prefs.GetString("accountSortMode", AccountOrdering.ModeResetQuota));
+    }
+    public void SetAccountSortMode(string? value)
+    {
+        lock (gate) prefs.PutString("accountSortMode", AccountOrdering.NormalizeMode(value));
     }
 
     public bool IsSidebarExpanded() { lock (gate) return prefs.GetBoolean("sidebarExpanded", false); }

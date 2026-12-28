@@ -24,6 +24,7 @@ public sealed class CredentialAccount
     public string AvatarExtension { get; set; } = "";
     /// <summary>手动头像标记；null = 旧包无此字段，有图片时按手动处理。</summary>
     public bool? AvatarManual { get; set; }
+    public bool Pinned { get; set; }
     public bool CookiesCaptured { get; set; }
     public List<CredentialCookie> Cookies { get; set; } = new();
 }

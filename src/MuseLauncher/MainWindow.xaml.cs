@@ -302,6 +302,8 @@ public partial class MainWindow : Window
         BtnCollapse.Content = LucideIcons.Create("chevron-left", 17, sbSecondary);
         BtnDrawerTheme.Content = LucideIcons.Create(themeIcon, 17, sbSecondary);
         AddCardPlusHost.Content = LucideIcons.Create("plus", 13, sbAccent);
+        SortIconHost.Content = LucideIcons.Create("arrow-up-down", 14, sbSecondary);
+        SortLabel.Text = Strings.SortAccounts;
         GlobalSettingsIconHost.Content = LucideIcons.Create("settings", 16, sbSecondary);
         IconLockHost.Content = LucideIcons.Create("lock", 13, sbMuted);
 
@@ -326,6 +328,8 @@ public partial class MainWindow : Window
 
         DrawerBottomDock.BorderBrush = sbBorder;
         BtnAddAccount.Background = sbButtonBg;
+        BtnSortAccounts.Background = sbButtonBg;
+        SortLabel.Foreground = sbForeground;
         AddCardIconBg.Background = sbRowBg;
         AddCardTitle.Foreground = sbAccent;
         AddCardSub.Foreground = sbMuted;
@@ -1531,7 +1535,7 @@ public partial class MainWindow : Window
         if (store == null || closing || draggingAccountId != null) return;
         RailAvatars.Children.Clear();
         AccountList.Children.Clear();
-        var accounts = store.All();
+        var accounts = AccountOrdering.DisplayOrder(store.All(), store.GetAccountSortMode());
         for (var index = 0; index < accounts.Count; index++)
         {
             RailAvatars.Children.Add(MakeRailAvatar(accounts[index], index));
@@ -1689,12 +1693,17 @@ public partial class MainWindow : Window
         return grid;
     }
 
-    /// <summary>展开列表额度条（A 紧凑列表定版）：纯横向进度条，灰条、剩 ≤10% 砖红。</summary>
-    private static Border MakeQuotaBarRow(Account account)
+    /// <summary>额度行（2026-12-28 定版）：进度条与重置时间同一行，条按已用额度填充并加长，
+    /// 重置时间带时分靠右；本行挂在整卡宽容器下，右对齐锚点为卡片内右边缘（⋮ 列下方）。</summary>
+    private static Grid MakeQuotaBarRow(Account account, Brush muted)
     {
         var remaining = account.QuotaRemainingPercent;
+        var used = account.QuotaPercentUsed is double u ? Math.Clamp(u, 0, 100) : 0;
         var color = remaining is <= 10
-            ? Appearance.Solid("#BE6E64") : Appearance.Solid("#A8A29E");
+            ? Appearance.Solid("#BE6E64") : Appearance.Solid("#0066CC");
+        var grid = new Grid { Margin = new Thickness(48, 6, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var track = new Border
         {
             Height = 6,
@@ -1702,16 +1711,16 @@ public partial class MainWindow : Window
             Background = Appearance.Solid("#E7E5E4"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        if (remaining is > 0)
+        if (used > 0)
         {
             var fillGrid = new Grid();
             fillGrid.ColumnDefinitions.Add(new ColumnDefinition
             {
-                Width = new GridLength(Math.Min(remaining.Value, 100), GridUnitType.Star),
+                Width = new GridLength(used, GridUnitType.Star),
             });
             fillGrid.ColumnDefinitions.Add(new ColumnDefinition
             {
-                Width = new GridLength(100 - Math.Min(remaining.Value, 100), GridUnitType.Star),
+                Width = new GridLength(100 - used, GridUnitType.Star),
             });
             var fill = new Border
             {
@@ -1723,11 +1732,26 @@ public partial class MainWindow : Window
             fillGrid.Children.Add(fill);
             track.Child = fillGrid;
         }
-        track.Margin = new Thickness(0, 6, 0, 0);
-        return track;
+        grid.Children.Add(track);
+        if (account.QuotaResetsAt > 0)
+        {
+            var reset = DateTimeOffset.FromUnixTimeSeconds(account.QuotaResetsAt).ToLocalTime();
+            var label = new TextBlock
+            {
+                Text = $"{reset:MM-dd HH:mm}重置",
+                FontSize = 11,
+                Foreground = muted,
+                TextAlignment = TextAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+            };
+            Grid.SetColumn(label, 1);
+            grid.Children.Add(label);
+        }
+        return grid;
     }
 
-    /// <summary>展开列表右侧额度列：剩 X% + 重置日期（直显，无悬浮提示）。</summary>
+    /// <summary>展开列表右侧额度列：只剩 X%（重置时间已移入额度行靠右）。</summary>
     private static StackPanel MakeQuotaSideColumn(Account account, Brush muted)
     {
         var remaining = account.QuotaRemainingPercent;
@@ -1746,18 +1770,6 @@ public partial class MainWindow : Window
             Foreground = remaining == null ? muted : color,
             TextAlignment = TextAlignment.Right,
         });
-        if (account.QuotaResetsAt > 0)
-        {
-            var reset = DateTimeOffset.FromUnixTimeSeconds(account.QuotaResetsAt).ToLocalTime();
-            panel.Children.Add(new TextBlock
-            {
-                Text = $"{reset:MM-dd} 重置",
-                FontSize = 11,
-                Foreground = muted,
-                TextAlignment = TextAlignment.Right,
-                Margin = new Thickness(0, 2, 0, 0),
-            });
-        }
         return panel;
     }
 
@@ -1846,6 +1858,15 @@ public partial class MainWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         nameLine.Inlines.Add(account.Name);
+        if (account.Pinned)
+        {
+            nameLine.Inlines.Add(new System.Windows.Documents.Run("  " + Strings.PinnedLabel)
+            {
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = sbAccent,
+            });
+        }
         if (!string.IsNullOrWhiteSpace(account.Role))
         {
             nameLine.Inlines.Add(new System.Windows.Documents.Run("  " + account.Role)
@@ -1867,10 +1888,15 @@ public partial class MainWindow : Window
         status.Inlines.Add(!account.Logged ? Strings.StatusNotLogged
             : account.Email.Length > 0 ? account.Email : Strings.StatusEmailMissing);
         info.Children.Add(status);
-        // 未登录不显示额度行。
-        if (account.Logged)
-            info.Children.Add(MakeQuotaBarRow(account));
         dock.Children.Add(info);
+        // 未登录不显示额度行；额度行挂整卡宽容器，重置时间贴卡片右边缘。
+        if (account.Logged)
+        {
+            var wrap = new StackPanel();
+            row.Child = wrap;
+            wrap.Children.Add(dock);
+            wrap.Children.Add(MakeQuotaBarRow(account, rowMuted));
+        }
         AttachAccountOrderHandlers(row, account);
         row.MouseLeftButtonUp += async (_, e) =>
         {
@@ -1898,6 +1924,18 @@ public partial class MainWindow : Window
     private ContextMenu MakeAccountContextMenu(Account account)
     {
         var menu = new ContextMenu();
+        var pin = new MenuItem
+        {
+            Header = account.Pinned ? Strings.CdUnpin : Strings.CdPin,
+            Icon = LucideIcons.Create("pin", 16, palette.SecondaryText),
+        };
+        pin.Click += (_, _) =>
+        {
+            try { store.SetPinned(account.Id, !account.Pinned); }
+            catch (Exception ex) { ReportOperationFailure(Strings.OrderSaveFailed, ex); return; }
+            RenderAccounts();
+        };
+        menu.Items.Add(pin);
         var cfg = new MenuItem { Header = Strings.CdConfig, Icon = LucideIcons.Create("settings", 16, palette.SecondaryText) };
         cfg.Click += (_, _) => _ = OpenConfigAsync(account.Id);
         menu.Items.Add(cfg);
@@ -2082,6 +2120,36 @@ public partial class MainWindow : Window
     private void OnCollapseClick(object sender, RoutedEventArgs e) => CloseDrawer();
     private void OnHideSidebarClick(object sender, RoutedEventArgs e) => HideSidebar();
     private async void OnAddAccountClick(object sender, RoutedEventArgs e) => await AddAccountAsync();
+
+    /// <summary>排序钮悬浮菜单：重置＋额度（默认）/ 自定义拖动，选择持久化。</summary>
+    private void OnSortAccountsClick(object sender, RoutedEventArgs e)
+    {
+        var mode = store.GetAccountSortMode();
+        var menu = new ContextMenu();
+        foreach (var (value, label) in new[]
+        {
+            (AccountOrdering.ModeResetQuota, Strings.SortResetQuota),
+            (AccountOrdering.ModeCustom, Strings.SortCustom),
+        })
+        {
+            var item = new MenuItem
+            {
+                Header = label,
+                IsCheckable = true,
+                IsChecked = mode == value,
+                Icon = mode == value ? LucideIcons.Create("check", 15, palette.Accent) : null,
+            };
+            var captured = value;
+            item.Click += (_, _) =>
+            {
+                try { store.SetAccountSortMode(captured); }
+                catch (Exception ex) { ReportOperationFailure(Strings.OrderSaveFailed, ex); return; }
+                RenderAccounts();
+            };
+            menu.Items.Add(item);
+        }
+        OpenContextMenuAt(BtnSortAccounts, menu);
+    }
     private void OnFullscreenClick(object sender, RoutedEventArgs e) => SetFullscreen(!fullscreen);
     private async void OnRetryClick(object sender, RoutedEventArgs e)
     {

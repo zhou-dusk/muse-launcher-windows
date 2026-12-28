@@ -318,7 +318,7 @@ public static class CredentialArchive
     // Read the schema directly instead of deserializing unchecked lists/base64 or accepting last-key-wins JSON.
     private static readonly string[] BundleFields = ["Version", "CreatedUtc", "Accounts", "Settings"];
     private static readonly string[] AccountFields =
-        ["Name", "Avatar", "Proxy", "ForceProxy", "Tags", "AvatarImage", "AvatarExtension", "CookiesCaptured", "Cookies", "Color", "Role", "Email", "EmailManual", "AvatarManual"];
+        ["Name", "Avatar", "Proxy", "ForceProxy", "Tags", "AvatarImage", "AvatarExtension", "CookiesCaptured", "Cookies", "Color", "Role", "Email", "EmailManual", "AvatarManual", "Pinned"];
     private static readonly string[] CookieFields =
         ["Name", "Value", "Domain", "Path", "IsSecure", "IsHttpOnly", "IsSession", "SameSite", "ExpiresUnixSeconds"];
 
@@ -425,10 +425,11 @@ public static class CredentialArchive
                 case 11: account.Email = Text(ref reader, EmailHelper.MaxLength); break;
                 case 12: account.EmailManual = Boolean(ref reader); break;
                 case 13: account.AvatarManual = Boolean(ref reader); break;
+                case 14: account.Pinned = Boolean(ref reader); break;
             }
         }
         Require(ref reader, JsonTokenType.EndObject);
-        // 必填前 9 项；Color/Role/Email/EmailManual/AvatarManual 可选（旧包无此字段）。
+        // 必填前 9 项；Color/Role/Email/EmailManual/AvatarManual/Pinned 可选（旧包无此字段）。
         if ((seen & 0x1FF) != 0x1FF) throw InvalidContent();
         return account;
     }

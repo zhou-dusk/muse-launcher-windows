@@ -157,6 +157,7 @@ public partial class MainWindow
                     ForceProxy = account.ForceProxy, Color = account.Color, Role = account.Role,
                     Email = account.Email, EmailManual = account.EmailManual, Tags = new(account.Tags),
                     AvatarManual = account.AvatarManual && account.AvatarImage.Length > 0,
+                    Pinned = account.Pinned,
                 };
                 if (request.IncludeAvatars && account.AvatarImage.Length > 0)
                 {
@@ -367,7 +368,7 @@ public partial class MainWindow
             {
                 Name = a.Name, Avatar = a.Avatar, Proxy = a.Proxy, ForceProxy = a.ForceProxy,
                 Color = a.Color, Role = a.Role, Email = a.Email, EmailManual = a.EmailManual, Tags = new(a.Tags),
-                AvatarManual = a.AvatarManual,
+                AvatarManual = a.AvatarManual, Pinned = a.Pinned,
                 AvatarImage = a.AvatarImageBase64 == null ? null : Convert.FromBase64String(a.AvatarImageBase64),
                 AvatarExtension = a.AvatarExtension,
                 CookiesCaptured = false,
@@ -452,6 +453,7 @@ public partial class MainWindow
         updated.Email = EmailHelper.Normalize(item.Email);
         updated.EmailManual = item.EmailManual && updated.Email.Length > 0;
         updated.Tags = new(item.Tags);
+        updated.Pinned = item.Pinned;
         updated.ForceProxy = item.ForceProxy;
         // 配置 JSON 的代理已去密码：地址相同时保留本机含密码的代理。
         if (!isConfig || AccountConfigTransfer.StripProxyPassword(existing.Proxy)
@@ -506,6 +508,7 @@ public partial class MainWindow
             EmailManual = item.EmailManual && EmailHelper.IsValid(item.Email),
             AvatarManual = (item.AvatarManual ?? item.AvatarImage is { Length: > 0 })
                 && item.AvatarImage is { Length: > 0 },
+            Pinned = item.Pinned,
             Tags = new(item.Tags),
         }).ToArray();
         var createdProfiles = new List<string>();

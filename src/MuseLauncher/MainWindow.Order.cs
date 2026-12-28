@@ -27,6 +27,7 @@ public partial class MainWindow
         {
             suppressAccountClick = false;
             accountDragStart = !credentialTransferBusy && !closing && editId < 0 && confirmDelId < 0
+                && CanDragAccount(account)
                 && !IsButtonSource(e.OriginalSource as DependencyObject) ? e.GetPosition(row) : null;
         };
         row.PreviewMouseMove += (_, e) =>
@@ -79,11 +80,24 @@ public partial class MainWindow
         };
     }
 
+    /// <summary>拖动分区（与 Pods 一致）：置顶区内可拖且不可移出；自定义模式非置顶可拖但不进置顶区；
+    /// 默认重置＋额度模式非置顶不拖（顺序由额度决定）。</summary>
+    private bool CanDragAccount(Account account)
+        => account.Pinned || store.GetAccountSortMode() == AccountOrdering.ModeCustom;
+
     private bool CanMoveAccount(IDataObject data, long targetId)
-        => !closing && !credentialTransferBusy && changingAccounts.Count == 0
-            && draggingAccountId is long sourceId && sourceId != targetId
-            && data.GetDataPresent(AccountOrderFormat) && data.GetData(AccountOrderFormat) is long value
-            && value == sourceId;
+    {
+        if (closing || credentialTransferBusy || changingAccounts.Count > 0
+            || draggingAccountId is not long sourceId || sourceId == targetId
+            || !data.GetDataPresent(AccountOrderFormat)
+            || data.GetData(AccountOrderFormat) is not long value || value != sourceId)
+            return false;
+        var source = store.FindById(sourceId);
+        var target = store.FindById(targetId);
+        if (source == null || target == null) return false;
+        // 同区才可落：置顶↔置顶、非置顶↔非置顶（后者仅自定义模式能起拖）。
+        return source.Pinned == target.Pinned && CanDragAccount(source);
+    }
 
     internal void MoveAccount(long id, long targetId, bool after)
     {

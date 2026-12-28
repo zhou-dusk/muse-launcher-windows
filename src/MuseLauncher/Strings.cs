@@ -81,6 +81,12 @@ public static class Strings
     public static string SearchEmpty => T(nameof(SearchEmpty));
     public static string DragReorderHint => T(nameof(DragReorderHint));
     public static string OrderSaveFailed => T(nameof(OrderSaveFailed));
+    public static string SortAccounts => T(nameof(SortAccounts));
+    public static string SortResetQuota => T(nameof(SortResetQuota));
+    public static string SortCustom => T(nameof(SortCustom));
+    public static string CdPin => T(nameof(CdPin));
+    public static string CdUnpin => T(nameof(CdUnpin));
+    public static string PinnedLabel => T(nameof(PinnedLabel));
 
     // 外链返回条
     public static string NavReturnMuse => T(nameof(NavReturnMuse));
@@ -678,6 +684,12 @@ public static class Strings
         [nameof(SearchEmpty)] = "没有匹配的账号",
         [nameof(DragReorderHint)] = "按住头像或账号名称上下拖动，调整顺序",
         [nameof(OrderSaveFailed)] = "账号顺序未保存",
+        [nameof(SortAccounts)] = "排序",
+        [nameof(SortResetQuota)] = "重置＋额度排序",
+        [nameof(SortCustom)] = "自定义拖动排序",
+        [nameof(CdPin)] = "置顶",
+        [nameof(CdUnpin)] = "取消置顶",
+        [nameof(PinnedLabel)] = "置顶",
 
         [nameof(NavReturnMuse)] = "← 返回 Muse",
         [nameof(NavBack)] = "后退",
@@ -1265,6 +1277,12 @@ public static class Strings
         [nameof(SearchEmpty)] = "No matching accounts",
         [nameof(DragReorderHint)] = "Drag avatar or name up/down to reorder",
         [nameof(OrderSaveFailed)] = "Failed to save account order",
+        [nameof(SortAccounts)] = "Sort",
+        [nameof(SortResetQuota)] = "Reset + quota",
+        [nameof(SortCustom)] = "Custom drag order",
+        [nameof(CdPin)] = "Pin to top",
+        [nameof(CdUnpin)] = "Unpin",
+        [nameof(PinnedLabel)] = "Pinned",
 
         [nameof(NavReturnMuse)] = "← Back to Muse",
         [nameof(NavBack)] = "Back",

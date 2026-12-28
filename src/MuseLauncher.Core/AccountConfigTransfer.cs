@@ -28,6 +28,7 @@ public sealed class ConfigAccount
     public bool EmailManual { get; set; }
     public List<string> Tags { get; set; } = new();
     public int Order { get; set; }
+    public bool Pinned { get; set; }
     public string Proxy { get; set; } = "";
     public bool ForceProxy { get; set; }
     public string? AvatarImageBase64 { get; set; }
@@ -122,6 +123,7 @@ public static class AccountConfigTransfer
                 EmailManual = account.EmailManual && EmailHelper.IsValid(account.Email),
                 Tags = new List<string>(account.Tags),
                 Order = i,
+                Pinned = account.Pinned,
                 Proxy = StripProxyPassword(account.Proxy),
                 ForceProxy = account.ForceProxy,
                 AvatarManual = account.AvatarManual && account.AvatarImage.Length > 0,

@@ -41,6 +41,9 @@ public class Account
     /// <summary>true = 用户手动填写，自动识别不覆盖；编辑页「恢复自动读取」清除标记后下次进入自动回填；未登录时保留值与标记、列表显示「未登录」</summary>
     public bool EmailManual { get; set; }
 
+    /// <summary>true = 置顶，显示在账号列表置顶区最前。</summary>
+    public bool Pinned { get; set; }
+
     /// <summary>标签（侧栏可按标签搜索）</summary>
     public List<string> Tags { get; set; } = new();
 
@@ -75,6 +78,7 @@ public class Account
         Role = Role,
         Email = Email,
         EmailManual = EmailManual,
+        Pinned = Pinned,
         Tags = new List<string>(Tags),
         Logged = Logged,
         QuotaPercentUsed = QuotaPercentUsed,
