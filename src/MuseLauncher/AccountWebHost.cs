@@ -40,6 +40,10 @@ public sealed class AccountWebHost : IAsyncDisposable
     public string CurrentUrl { get; private set; } = "";
     public bool IsNavigating { get; private set; }
     public bool IsSuspended { get; private set; }
+    /// <summary>当前内存保活档位（活跃/闲置低内存/深度挂起），见 IdleSuspendPolicy。</summary>
+    public IdleSuspendPolicy.KeepAliveTier KeepAliveTier { get; private set; }
+        = IdleSuspendPolicy.KeepAliveTier.Active;
+    private bool isVisible;
     public long LastActiveAt { get; private set; } = Environment.TickCount64;
     public bool IsBusyInBackground => activeDownloads > 0 || (!disposing && Control.CoreWebView2?.IsDocumentPlayingAudio == true);
     public bool IsDisposed => disposing;
@@ -65,6 +69,12 @@ public sealed class AccountWebHost : IAsyncDisposable
     {
         var (name, email) = ProfileIdentityProvider?.Invoke() ?? ("", "");
         return AvatarHelper.BuildScanScript(name, email);
+    }
+
+    private string EmailScanScript()
+    {
+        var (name, _) = ProfileIdentityProvider?.Invoke() ?? ("", "");
+        return EmailHelper.BuildScanScript(name);
     }
 
     /// <summary>弹窗（Meta 账号中心/muse.ai）扫描到的邮箱/头像候选原始 JSON 与本轮扫描距导航完成的毫秒数，供回填当前账号。</summary>
@@ -208,7 +218,7 @@ public sealed class AccountWebHost : IAsyncDisposable
         try
         {
             popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested,
-                AvatarScanScript,
+                AvatarScanScript, EmailScanScript,
                 (emailRaw, avatarRaw, scanElapsedMs) =>
                 {
                     if (!disposing)
@@ -387,13 +397,65 @@ public sealed class AccountWebHost : IAsyncDisposable
         if (visible)
         {
             ResumeIfSuspended();
+            SetMemoryTargetNormal();
+            KeepAliveTier = IdleSuspendPolicy.KeepAliveTier.Active;
             LastActiveAt = Environment.TickCount64;
         }
-        else
+        else if (isVisible)
         {
+            // 只在真正切走的那一刻记闲置起点；RefreshVisibleState 会反复对后台
+            // 账号调 SetVisible(false)，每次都刷新会让闲置计时永远归零、永不挂起。
             LastActiveAt = Environment.TickCount64;
         }
+        isVisible = visible;
         Control.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    private void SetMemoryTargetNormal()
+    {
+        if (disposing || Control.CoreWebView2 == null) return;
+        try { Control.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; }
+        catch (Exception ex) { Log.I("MusePerf", $"memory target failed id={AccountId} type={ex.GetType().Name}"); }
+    }
+
+    private void SetMemoryTargetLow()
+    {
+        if (disposing || Control.CoreWebView2 == null) return;
+        try { Control.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; }
+        catch (Exception ex) { Log.I("MusePerf", $"memory target failed id={AccountId} type={ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// 按保活档位调整内存：活跃=Normal 不挂起；闲置=Low 不挂起（脚本仍可执行，
+    /// 额度/头像探针不受影响）；深度挂起=Low + TrySuspend（忙碌时不挂起，
+    /// 停在闲置档下一轮重试）。档位未变时不重复调用 WebView2。
+    /// </summary>
+    public async Task ApplyKeepAliveTierAsync(IdleSuspendPolicy.KeepAliveTier tier)
+    {
+        if (disposing || Control.CoreWebView2 == null) return;
+        switch (tier)
+        {
+            case IdleSuspendPolicy.KeepAliveTier.Active:
+                ResumeIfSuspended();
+                if (KeepAliveTier != tier) SetMemoryTargetNormal();
+                KeepAliveTier = tier;
+                break;
+            case IdleSuspendPolicy.KeepAliveTier.Idle:
+                // 从深度挂起回到闲置（如探针忙碌）先恢复，脚本才能继续跑。
+                ResumeIfSuspended();
+                if (KeepAliveTier != tier)
+                {
+                    SetMemoryTargetLow();
+                    Log.I("MusePerf", $"idle tier (low memory) id={AccountId}");
+                }
+                KeepAliveTier = tier;
+                break;
+            case IdleSuspendPolicy.KeepAliveTier.DeepSuspended:
+                if (IsSuspended) { KeepAliveTier = tier; break; }
+                if (await TrySuspendAsync()) KeepAliveTier = tier;
+                else KeepAliveTier = IdleSuspendPolicy.KeepAliveTier.Idle;
+                break;
+        }
     }
 
     public void TouchActivity() => LastActiveAt = Environment.TickCount64;
@@ -477,6 +539,7 @@ public sealed class AccountWebHost : IAsyncDisposable
             if (ok)
             {
                 IsSuspended = true;
+                KeepAliveTier = IdleSuspendPolicy.KeepAliveTier.DeepSuspended;
                 Log.I("MusePerf", $"suspended background id={AccountId}");
             }
             return ok;
@@ -494,8 +557,11 @@ public sealed class AccountWebHost : IAsyncDisposable
         try
         {
             Control.CoreWebView2.Resume();
-            Control.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
             IsSuspended = false;
+            // 恢复后停在闲置档（Low）：切回前台时 SetVisible 再升活跃档；
+            // 后台探针临时恢复时不把内存目标拉回 Normal，下一轮按闲置时长重新分档。
+            KeepAliveTier = IdleSuspendPolicy.KeepAliveTier.Idle;
+            SetMemoryTargetLow();
             Log.I("MusePerf", $"resumed id={AccountId}");
         }
         catch (Exception ex)
@@ -671,13 +737,21 @@ public sealed class AccountWebHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// 只读扫描页面文本与 local/sessionStorage 中的邮箱候选（去重、限量），
+    /// 只读扫描页面可见文本中的邮箱候选（本人名字/资料区强锚定，不扫 storage），
     /// 返回 JSON 数组字符串；合理性过滤在调用方 EmailHelper 完成，不外传。
     /// </summary>
-    public Task<string> EvalEmailCandidatesAsync() => Core.ExecuteScriptAsync(EmailHelper.ScanScript);
+    public Task<string> EvalEmailCandidatesAsync()
+    {
+        ResumeIfSuspended();
+        return Core.ExecuteScriptAsync(EmailScanScript());
+    }
 
     /// <summary>只读扫描页面头像候选（本人名字/邮箱强锚定），返回 JSON 数组字符串。</summary>
-    public Task<string> EvalAvatarCandidatesAsync() => Core.ExecuteScriptAsync(AvatarScanScript());
+    public Task<string> EvalAvatarCandidatesAsync()
+    {
+        ResumeIfSuspended();
+        return Core.ExecuteScriptAsync(AvatarScanScript());
+    }
 
     /// <summary>
     /// 在页面上下文 fetch 头像图片（带会话、限大小/类型，失败退 canvas），
@@ -692,6 +766,9 @@ public sealed class AccountWebHost : IAsyncDisposable
     /// <summary>CDP Runtime.evaluate awaitPromise 执行异步表达式，取字符串返回值；失败返回空串。</summary>
     private async Task<string> EvalAsyncExpressionAsync(string expression)
     {
+        // 额度抓取与头像取图都走这里：深度挂起时脚本不会执行，先恢复再跑，
+        // 保证保活分档不破坏抓取；不刷新闲置计时，后台账号下一轮仍可再挂起。
+        ResumeIfSuspended();
         try
         {
             var parameters = JsonSerializer.Serialize(new Dictionary<string, object>
@@ -712,32 +789,6 @@ public sealed class AccountWebHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// 同会话 fetch Meta 账号中心页面并提取邮箱候选。跨域（muse.ai → accountscenter）
-    /// 受 CORS 限制，大概率读不到响应体；失败静默返回 "[]"，由隐藏页路径兜底。
-    /// 用 CDP Runtime.evaluate 的 awaitPromise 等待异步结果。
-    /// </summary>
-    public async Task<string> FetchAccountsCenterEmailCandidatesAsync()
-    {
-        const string expression = """
-            (async function(){try{
-            var re=/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}/g;
-            var urls=['https://accountscenter.meta.com/','https://accountscenter.facebook.com/'];
-            for(var i=0;i<urls.length;i++){try{
-            var ctl=new AbortController();var timer=setTimeout(function(){ctl.abort();},6000);
-            var resp=await fetch(urls[i],{credentials:'include',signal:ctl.signal});
-            clearTimeout(timer);
-            if(!resp.ok)continue;
-            var text=(await resp.text()).slice(0,300000);
-            var m=text.match(re);
-            if(m&&m.length)return JSON.stringify(m.slice(0,20));
-            }catch(e){}}
-            return '[]';}catch(e){return '[]'}})()
-            """;
-        var value = await EvalAsyncExpressionAsync(expression);
-        return value.Length > 0 ? value : "[]";
-    }
-
-    /// <summary>
     /// 隐藏 WebView（同环境、同 Cookie/代理，不显示、不点击设置）加载 Meta 账号中心
     /// 页面并扫描登录邮箱与头像候选。仅在主页面识别不到且邮箱/头像为空时由调用方触发；
     /// 头像扫两轮（间隔 2.5 秒），候选变化说明真实头像刚换上，再等 3 秒扫第三轮取最新，
@@ -748,6 +799,7 @@ public sealed class AccountWebHost : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         if (disposing || environment == null) return ("[]", "[]");
+        ResumeIfSuspended();
         if (Control.Parent is not System.Windows.Controls.Panel parent) return ("[]", "[]");
         var hidden = new WebView2
         {
@@ -772,18 +824,18 @@ public sealed class AccountWebHost : IAsyncDisposable
             var url = core.Source ?? "";
             if (!MuseUrlHelper.IsMetaAccountsCenterPage(url)
                 && !MuseUrlHelper.IsMetaPage(url)) return ("[]", "[]");
-            var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+            var emailRaw = await core.ExecuteScriptAsync(EmailScanScript());
             var avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             var firstBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
             await Task.Delay(2500, cancellationToken);
-            emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+            emailRaw = await core.ExecuteScriptAsync(EmailScanScript());
             avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             var secondBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
             if (!AvatarHelper.SameAvatarCandidateUrl(firstBest?.Url, secondBest?.Url)
                 && secondBest != null)
             {
                 await Task.Delay(3000, cancellationToken);
-                emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+                emailRaw = await core.ExecuteScriptAsync(EmailScanScript());
                 avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             }
             return (emailRaw, avatarRaw);

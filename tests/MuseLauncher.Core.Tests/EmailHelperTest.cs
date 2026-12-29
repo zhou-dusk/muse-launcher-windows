@@ -126,7 +126,7 @@ public class EmailHelperTest
             EmailManual = true,
         });
         // 手动值优先：识别结果不同也不覆盖。
-        Assert.False(store.TrySetDetectedEmail(added.Id, "pumn-zhou@muse.ai"));
+        Assert.False(store.TrySetDetectedEmail(added.Id, "detected@gmail.com"));
         var after = store.FindById(added.Id)!;
         Assert.Equal("manual@gmail.com", after.Email);
         Assert.True(after.EmailManual);
@@ -138,7 +138,7 @@ public class EmailHelperTest
         // 恢复自动读取（清空+清标记）后，下次识别回填且非手动时每次更新。
         store.Update(new Account(added.Id, "墨墨") { Email = "", EmailManual = false });
         Assert.True(store.TrySetDetectedEmail(added.Id, "pumn-zhou@muse.ai"));
-        Assert.False(store.TrySetDetectedEmail(added.Id, "pumn-zhou@muse.ai"));
+        Assert.False(store.TrySetDetectedEmail(added.Id, "detected@gmail.com"));
         Assert.True(store.TrySetDetectedEmail(added.Id, "other@gmail.com"));
         var auto = store.FindById(added.Id)!;
         Assert.Equal("other@gmail.com", auto.Email);
@@ -147,6 +147,67 @@ public class EmailHelperTest
         Assert.True(store.ClearEmail(added.Id));
         Assert.Equal("", store.FindById(added.Id)!.Email);
         Assert.False(store.ClearEmail(added.Id));
+    }
+
+
+    [Theory]
+    [InlineData("i@c.aa")]
+    [InlineData("u@s.ym")]
+    [InlineData("m@d.ag")]
+    [InlineData("ab@gmail.com")]
+    [InlineData("abc@ab.com")]
+    [InlineData("pumn-zhou@muse.ai")]
+    [InlineData("realuser@sub.muse.ai")]
+    public void Detected_RejectsFakeFragmentsAndMuseMail(string input)
+    {
+        Assert.False(EmailHelper.IsPlausibleDetected(input));
+        Assert.True(EmailHelper.IsObviouslyFake(input));
+        Assert.Equal("", EmailHelper.ExtractDetected(new[] { input }));
+    }
+
+    [Theory]
+    [InlineData("zhoulmp@163.com")]
+    [InlineData("doudou-zhou@qq.com")]
+    [InlineData("realuser@gmail.com")]
+    [InlineData("user.name+tag@outlook.com")]
+    public void Detected_AcceptsRealLoginEmails(string input)
+    {
+        Assert.True(EmailHelper.IsPlausibleDetected(input));
+        Assert.False(EmailHelper.IsObviouslyFake(input));
+        Assert.Equal(input, EmailHelper.ExtractDetected(new[] { "i@c.aa", input }));
+    }
+
+    [Fact]
+    public void ScanScript_NoStorage_NameAnchored()
+    {
+        var script = EmailHelper.BuildScanScript("墨墨\"x");
+        Assert.DoesNotContain("localStorage", script);
+        Assert.DoesNotContain("sessionStorage", script);
+        Assert.DoesNotContain("__MY_NAME__", script);
+        Assert.Contains("innerText", script);
+    }
+
+    [Fact]
+    public void FakeStoredEmail_Cleared_ManualKept()
+    {
+        var store = new AccountsStore(new MemoryStore());
+        var fake = store.AddNew(new Account(0, "墨墨") { Email = "i@c.aa" });
+        Assert.True(store.ClearObviouslyFakeEmail(fake.Id));
+        Assert.Equal("", store.FindById(fake.Id)!.Email);
+        var museMail = store.AddNew(new Account(0, "团团") { Email = "tuan-zhou@muse.ai" });
+        Assert.True(store.ClearObviouslyFakeEmail(museMail.Id));
+        Assert.Equal("", store.FindById(museMail.Id)!.Email);
+        var manual = store.AddNew(new Account(0, "阿灰")
+        {
+            Email = "a@b.io",
+            EmailManual = true,
+        });
+        Assert.False(store.ClearObviouslyFakeEmail(manual.Id));
+        Assert.Equal("a@b.io", store.FindById(manual.Id)!.Email);
+        // 假片段与 muse.ai 邮箱不落盘为识别结果。
+        Assert.False(store.TrySetDetectedEmail(fake.Id, "u@s.ym"));
+        Assert.False(store.TrySetDetectedEmail(fake.Id, "pumn-zhou@muse.ai"));
+        Assert.Equal("", store.FindById(fake.Id)!.Email);
     }
 
     [Theory]

@@ -112,7 +112,10 @@ public partial class MainWindow
             throw new InvalidDataException(Strings.CredAvatarBad);
         var bytes = File.ReadAllBytes(file.FullName);
         ValidateAvatar(bytes);
-        return (bytes, file.Extension.ToLowerInvariant());
+        var extension = AccountConfigTransfer.NormalizeAvatarExtension(file.Extension);
+        if (extension.Length == 0)
+            throw new InvalidDataException(Strings.CredAvatarBad);
+        return (bytes, extension);
     }
 
     internal async Task<string> ExportAccountsAsync(ExportRequest request, IProgress<string> progress)
@@ -167,7 +170,9 @@ public partial class MainWindow
                     avatarBytes += file.Length;
                     if (avatarBytes > 24 * 1024 * 1024)
                         throw new InvalidDataException(Strings.CredAvatarTotalTooLarge);
-                    item.AvatarExtension = file.Extension.ToLowerInvariant();
+                    item.AvatarExtension = AccountConfigTransfer.NormalizeAvatarExtension(file.Extension);
+                    if (item.AvatarExtension.Length == 0)
+                        throw new InvalidDataException(Strings.CredAvatarBad);
                     item.AvatarImage = await File.ReadAllBytesAsync(file.FullName);
                     ValidateAvatar(item.AvatarImage);
                 }
@@ -455,10 +460,13 @@ public partial class MainWindow
         updated.Tags = new(item.Tags);
         updated.Pinned = item.Pinned;
         updated.ForceProxy = item.ForceProxy;
-        // 配置 JSON 的代理已去密码：地址相同时保留本机含密码的代理。
+        // 配置 JSON 的代理已去密码：地址相同时保留本机含密码的代理（含解不开的旧密文）。
         if (!isConfig || AccountConfigTransfer.StripProxyPassword(existing.Proxy)
                 != AccountConfigTransfer.StripProxyPassword(item.Proxy))
+        {
             updated.Proxy = item.Proxy;
+            updated.UndecryptableProxySecret = "";
+        }
         if (item.AvatarImage is { Length: > 0 })
         {
             updated.AvatarImage = WriteAvatarFile(existing.Id, item);
@@ -484,9 +492,13 @@ public partial class MainWindow
 
     private string WriteAvatarFile(long accountId, CredentialAccount item)
     {
+        // 扩展名白名单 + 最终路径目录内校验：导入文件构造的穿越扩展名在此拒绝。
+        var extension = AccountConfigTransfer.NormalizeAvatarExtension(item.AvatarExtension);
+        if (extension.Length == 0)
+            throw new InvalidDataException(Strings.CredAvatarBad);
         Directory.CreateDirectory(avatarDirectory);
-        var target = Path.Combine(avatarDirectory, accountId + "-"
-            + Convert.ToHexString(SHA256.HashData(item.AvatarImage!)) + item.AvatarExtension);
+        var target = AccountConfigTransfer.ResolvePathWithinDirectory(avatarDirectory, accountId + "-"
+            + Convert.ToHexString(SHA256.HashData(item.AvatarImage!)) + extension);
         if (!File.Exists(target))
         {
             using var avatar = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);

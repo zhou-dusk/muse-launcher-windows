@@ -17,6 +17,7 @@ public sealed class PopupAuthWindow : Window
     private readonly CoreWebView2Environment environment;
     private readonly Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth;
     private readonly Func<string>? avatarScanScriptProvider;
+    private readonly Func<string>? emailScanScriptProvider;
     private readonly Action<string, string, int>? onProfileCandidates;
     private bool closed;
     // 资料扫描代次：新导航开始新一轮，旧轮次自动失效，避免多轮交错回填。
@@ -26,11 +27,13 @@ public sealed class PopupAuthWindow : Window
         CoreWebView2Environment environment,
         Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth = null,
         Func<string>? avatarScanScriptProvider = null,
+        Func<string>? emailScanScriptProvider = null,
         Action<string, string, int>? onProfileCandidates = null)
     {
         this.environment = environment;
         this.onBasicAuth = onBasicAuth;
         this.avatarScanScriptProvider = avatarScanScriptProvider;
+        this.emailScanScriptProvider = emailScanScriptProvider;
         this.onProfileCandidates = onProfileCandidates;
         Title = "Muse";
         Width = 1024;
@@ -71,7 +74,7 @@ public sealed class PopupAuthWindow : Window
                 var deferral = e.GetDeferral();
                 try
                 {
-                    var child = new PopupAuthWindow(environment, onBasicAuth, avatarScanScriptProvider, onProfileCandidates) { Owner = this };
+                    var child = new PopupAuthWindow(environment, onBasicAuth, avatarScanScriptProvider, emailScanScriptProvider, onProfileCandidates) { Owner = this };
                     child.Show();
                     e.NewWindow = await child.InitializeAsync();
                 }
@@ -121,7 +124,8 @@ public sealed class PopupAuthWindow : Window
                 await Task.Delay(delayMs);
                 elapsedMs += delayMs;
                 if (closed || generation != profileScanGeneration) return;
-                var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
+                var emailRaw = await core.ExecuteScriptAsync(
+                    emailScanScriptProvider?.Invoke() ?? EmailHelper.BuildScanScript(""));
                 var avatarRaw = await core.ExecuteScriptAsync(
                     avatarScanScriptProvider?.Invoke() ?? AvatarHelper.BuildScanScript("", ""));
                 if (!closed && generation == profileScanGeneration)

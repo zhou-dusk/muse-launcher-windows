@@ -1,5 +1,6 @@
 ﻿# Windows 正式包与轻量升级包构建。不自动执行 git 提交、推送或发布。
-param([switch]$RunWindowsSmoke)
+# -SkipTests：CI 已在独立 job 跑过 Core 测试时跳过，避免重复（本地打包不要加）
+param([switch]$RunWindowsSmoke, [switch]$SkipTests)
 $ErrorActionPreference = "Stop"
 Push-Location $PSScriptRoot
 try {
@@ -12,9 +13,13 @@ try {
     $patchZip = "publish/MuseLauncher-win-x64-v$version-patch.zip"
     $patchStage = "publish/.patch-stage-v$version"
 
-    Write-Host "== Core + loopback 协议回归 ==" -ForegroundColor Cyan
-    dotnet test tests/MuseLauncher.Core.Tests -c Release
-    if ($LASTEXITCODE -ne 0) { throw "回归测试失败，停止打包" }
+    if ($SkipTests) {
+        Write-Warning "已跳过 Core 回归测试（-SkipTests，仅限 CI 独立 job 已跑过时使用）"
+    } else {
+        Write-Host "== Core + loopback 协议回归 ==" -ForegroundColor Cyan
+        dotnet test tests/MuseLauncher.Core.Tests -c Release
+        if ($LASTEXITCODE -ne 0) { throw "回归测试失败，停止打包" }
+    }
 
     Write-Host "== 编译 Windows WebView2 冒烟入口 ==" -ForegroundColor Cyan
     dotnet build tests/MuseLauncher.WindowsSmoke -c Release
@@ -30,6 +35,8 @@ try {
     if (Test-Path $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
     dotnet publish src/MuseLauncher -c Release -r win-x64 --self-contained true -o $outDir
     if ($LASTEXITCODE -ne 0) { throw "发布构建失败" }
+    # 包体积裁剪兜底：发布包不带 pdb 与第三方文档 xml（csproj 已配 DebugType=none 与删 xml，此处再清一遍）
+    Get-ChildItem -LiteralPath $outDir -File | Where-Object { $_.Extension -in @(".pdb", ".xml") } | Remove-Item -Force
     if (Test-Path $fullZip) { throw "完整发布包已存在，请另存或确认后手动移除：$fullZip" }
     if (Test-Path $patchZip) { throw "升级包已存在，请另存或确认后手动移除：$patchZip" }
     Compress-Archive -Path $outDir -DestinationPath $fullZip
@@ -41,9 +48,7 @@ try {
         "MuseLauncher.dll",
         "MuseLauncher.Core.dll",
         "MuseLauncher.deps.json",
-        "MuseLauncher.runtimeconfig.json",
-        "MuseLauncher.pdb",
-        "MuseLauncher.Core.pdb"
+        "MuseLauncher.runtimeconfig.json"
     ) | ForEach-Object { [void]$patchNames.Add($_) }
 
     $depsPath = Join-Path $outDir "MuseLauncher.deps.json"
@@ -100,6 +105,23 @@ try {
 
     Compress-Archive -Path (Join-Path $patchStage "*") -DestinationPath $patchZip
     Remove-Item -LiteralPath $patchStage -Recurse -Force -ErrorAction SilentlyContinue
+
+    # 产物哈希与版本号落盘：本地核对与 CI 建 Release 共用同一来源，避免两处逻辑漂移
+    foreach ($zip in @($fullZip, $patchZip)) {
+        $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $zipName = [System.IO.Path]::GetFileName($zip)
+        [System.IO.File]::WriteAllText(
+            "$zip.sha256",
+            "$zipHash  $zipName`n",
+            (New-Object System.Text.UTF8Encoding($false))
+        )
+        Write-Host "SHA-256 $zipName  $zipHash"
+    }
+    [System.IO.File]::WriteAllText(
+        "publish/version.txt",
+        "$version`n",
+        (New-Object System.Text.UTF8Encoding($false))
+    )
 
     Write-Host "完成完整包：$fullZip" -ForegroundColor Green
     Write-Host "完成升级包：$patchZip（共 $($manifestFiles.Count) 个文件）" -ForegroundColor Green

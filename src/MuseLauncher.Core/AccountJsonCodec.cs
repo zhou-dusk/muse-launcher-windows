@@ -48,19 +48,51 @@ public static class AccountJsonCodec
         return JsonSerializer.Serialize(output, WriteOptions);
     }
 
-    /// <summary>有密码且已注入加密钩子时，落盘地址去掉密码，密码密文单独返回。</summary>
+    /// <summary>
+    /// 落盘代理地址与密码密文：
+    /// - 有明文密码且已注入加密钩子时必须加密成功，失败抛错阻止保存，绝不明文落盘；
+    /// - 无明文密码但带着本机解不开的旧密文时原样透传，不抹掉；
+    /// - 未注入钩子（单元测试等）保持旧明文格式。
+    /// </summary>
     private static string StoredProxy(Account account, out string? proxySecret)
     {
         proxySecret = null;
-        if (ProxySecretProtector.Protect == null || string.IsNullOrEmpty(account.Proxy))
+        if (string.IsNullOrEmpty(account.Proxy))
             return account.Proxy;
+        if (ProxySecretProtector.Protect == null)
+        {
+            // 无加密钩子时旧密文也无从处理：原样保留，避免丢弃。
+            if (!string.IsNullOrEmpty(account.UndecryptableProxySecret)
+                && !ProxyHasPassword(account.Proxy))
+                proxySecret = account.UndecryptableProxySecret;
+            return account.Proxy;
+        }
         ProxyConfiguration? parsed;
         try { parsed = ProxyConfiguration.Parse(account.Proxy); }
-        catch (FormatException) { return account.Proxy; }
-        if (parsed?.Password is not { Length: > 0 } password)
+        catch (FormatException)
+        {
+            // 无法解析的地址若形似带密码（userinfo 中有冒号），拒绝明文落盘；
+            // 不带密码的旧格式原样保留，旧密文一并透传。
+            if (LooksLikeProxyWithPassword(account.Proxy))
+                throw new InvalidDataException("代理地址无法解析，未保存（避免代理密码明文落盘）");
+            if (!string.IsNullOrEmpty(account.UndecryptableProxySecret))
+                proxySecret = account.UndecryptableProxySecret;
             return account.Proxy;
-        var secret = ProxySecretProtector.Protect(password);
-        if (string.IsNullOrEmpty(secret)) return account.Proxy;
+        }
+        if (parsed?.Password is not { Length: > 0 } password)
+        {
+            if (!string.IsNullOrEmpty(account.UndecryptableProxySecret))
+                proxySecret = account.UndecryptableProxySecret;
+            return account.Proxy;
+        }
+        string? secret;
+        try { secret = ProxySecretProtector.Protect(password); }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException("代理密码加密失败，未保存（不会明文落盘）", ex);
+        }
+        if (string.IsNullOrEmpty(secret))
+            throw new InvalidDataException("代理密码加密失败，未保存（不会明文落盘）");
         proxySecret = secret;
         var scheme = parsed.Protocol switch
         {
@@ -72,15 +104,42 @@ public static class AccountJsonCodec
         return scheme + "://" + Uri.EscapeDataString(parsed.Username ?? "") + "@" + authority + ":" + parsed.Port;
     }
 
-    /// <summary>把解密出的密码拼回代理地址；解密失败则保留无密码地址（代理会认证失败但不丢账号）。</summary>
-    private static string RestoreProxy(string storedProxy, string? proxySecret)
+    private static bool ProxyHasPassword(string proxy)
     {
-        if (string.IsNullOrEmpty(proxySecret) || ProxySecretProtector.Unprotect == null)
+        try { return ProxyConfiguration.Parse(proxy)?.Password is { Length: > 0 }; }
+        catch (FormatException) { return LooksLikeProxyWithPassword(proxy); }
+    }
+
+    /// <summary>userinfo 段（@ 之前）含冒号即形似带密码；仅用于拒绝明文落盘的保守判断。</summary>
+    private static bool LooksLikeProxyWithPassword(string proxy)
+    {
+        var schemeEnd = proxy.IndexOf("://", StringComparison.Ordinal);
+        var authority = schemeEnd < 0 ? proxy : proxy[(schemeEnd + 3)..];
+        var at = authority.LastIndexOf('@');
+        return at > 0 && authority[..at].Contains(':');
+    }
+
+    /// <summary>
+    /// 把解密出的密码拼回代理地址。解密失败（换机/换用户/钩子未注入）时
+    /// 保留无密码地址并把密文透传到账号上，下次保存原样写回，不永久丢失。
+    /// </summary>
+    private static string RestoreProxy(Account account, string storedProxy, string? proxySecret)
+    {
+        account.UndecryptableProxySecret = "";
+        if (string.IsNullOrEmpty(proxySecret))
             return storedProxy;
-        var password = ProxySecretProtector.Unprotect(proxySecret);
-        if (string.IsNullOrEmpty(password)) return storedProxy;
+        string? password = null;
+        if (ProxySecretProtector.Unprotect != null)
+        {
+            try { password = ProxySecretProtector.Unprotect(proxySecret); }
+            catch (Exception) { password = null; }
+        }
         var at = storedProxy.LastIndexOf('@');
-        if (at < 0) return storedProxy;
+        if (string.IsNullOrEmpty(password) || at < 0)
+        {
+            account.UndecryptableProxySecret = proxySecret;
+            return storedProxy;
+        }
         return storedProxy[..at] + ":" + Uri.EscapeDataString(password) + storedProxy[at..];
     }
 
@@ -134,7 +193,7 @@ public static class AccountJsonCodec
                     if (item.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.String)
                         account.Proxy = proxy.GetString() ?? "";
                     if (item.TryGetProperty("proxySecret", out var proxySecret) && proxySecret.ValueKind == JsonValueKind.String)
-                        account.Proxy = RestoreProxy(account.Proxy, proxySecret.GetString());
+                        account.Proxy = RestoreProxy(account, account.Proxy, proxySecret.GetString());
                     if (item.TryGetProperty("color", out var color) && color.ValueKind == JsonValueKind.String)
                         account.Color = NormalizeColor(color.GetString());
                     if (item.TryGetProperty("role", out var role) && role.ValueKind == JsonValueKind.String)

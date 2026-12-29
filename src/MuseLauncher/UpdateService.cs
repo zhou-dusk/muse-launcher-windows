@@ -43,7 +43,7 @@ public static class UpdateService
     }
 
     public static async Task<AppUpdateHelper.ReleaseInfo?> FetchLatestReleaseAsync(
-        string? accountProxy, CancellationToken cancellationToken)
+        string? accountProxy, CancellationToken cancellationToken, bool forceProxy = false)
     {
         ProxyConfiguration? proxy = null;
         try { proxy = ProxyConfiguration.Parse(accountProxy); } catch { }
@@ -60,8 +60,14 @@ public static class UpdateService
             }
             catch (Exception ex)
             {
+                // ForceProxy 账号不回退直连，避免暴露真实 IP。
+                if (forceProxy) throw;
                 Log.I("Update", "proxy check failed, fallback direct: " + ex.GetType().Name);
             }
+        }
+        else if (forceProxy)
+        {
+            throw new InvalidOperationException("ForceProxy is on but no usable proxy is configured.");
         }
         return await FetchDirectAsync(cancellationToken);
     }
@@ -71,11 +77,13 @@ public static class UpdateService
         string destinationDirectory,
         string? accountProxy,
         IProgress<(long Downloaded, long Total)> progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool forceProxy = false)
     {
         var asset = release.SelectPreferredAsset(preferPatch: true)
             ?? throw new InvalidOperationException(Strings.UpdateNoWindowsAsset);
-        return DownloadPackageAsync(asset, release.TagName, destinationDirectory, accountProxy, progress, cancellationToken);
+        return DownloadPackageAsync(asset, release.TagName, destinationDirectory, accountProxy,
+            progress, cancellationToken, forceProxy);
     }
 
     public static async Task<string> DownloadPackageAsync(
@@ -84,21 +92,45 @@ public static class UpdateService
         string destinationDirectory,
         string? accountProxy,
         IProgress<(long Downloaded, long Total)> progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool forceProxy = false)
     {
-        if (string.IsNullOrWhiteSpace(asset.Url))
+        if (string.IsNullOrWhiteSpace(asset.Url) || !AppUpdateHelper.IsHttpsUrl(asset.Url))
             throw new InvalidOperationException(Strings.UpdateNoWindowsAsset);
+        // digest 缺失/无效或大小超限一律拒绝下载，不降级为无校验下载。
+        if (!AppUpdateHelper.TryNormalizeSha256Digest(asset.Digest, out var expectedHex))
+            throw new InvalidOperationException(
+                "更新包缺少 GitHub 摘要校验（digest），已拒绝下载。");
+        if (asset.SizeBytes <= 0 || asset.SizeBytes > AppUpdateHelper.MaximumAssetBytes(asset.IsPatch))
+            throw new InvalidOperationException("更新包大小异常，已拒绝下载。");
 
         Directory.CreateDirectory(destinationDirectory);
-        var defaultName = asset.IsPatch
-            ? $"MuseLauncher-win-x64-{tagName}-patch.zip"
-            : $"MuseLauncher-win-x64-{tagName}.zip";
-        var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(asset.Name) ? defaultName : asset.Name);
-        var finalPath = Path.Combine(destinationDirectory, safeName);
+        // 落盘文件名只认与 tag 版本精确对应的期望名，其余用期望名，防路径穿越/降级命名。
+        var version = AppUpdateHelper.NormalizeVersion(tagName);
+        var safeName = AppUpdateHelper.IsValidVersion(version)
+            ? AppUpdateHelper.ExpectedAssetName(version, asset.IsPatch)
+            : asset.IsPatch ? "MuseLauncher-update-patch.zip" : "MuseLauncher-update.zip";
+        var finalPath = AccountConfigTransfer.ResolvePathWithinDirectory(destinationDirectory, safeName);
         var tempPath = finalPath + ".downloading";
 
         ProxyConfiguration? proxy = null;
         try { proxy = ProxyConfiguration.Parse(accountProxy); } catch { }
+        if (forceProxy && proxy == null)
+            throw new InvalidOperationException("ForceProxy is on but no usable proxy is configured.");
+
+        async Task<string> AttemptAsync(ProxyConfiguration? useProxy)
+        {
+            await DownloadCoreAsync(asset.Url, tempPath, useProxy, asset.SizeBytes,
+                progress, cancellationToken);
+            var info = new FileInfo(tempPath);
+            if (info.Length != asset.SizeBytes)
+                throw new InvalidDataException("更新包大小与 GitHub 记录不一致，已拒绝。");
+            var actualHex = UpdatePackageHelper.ComputeFileSha256Hex(tempPath);
+            if (!string.Equals(actualHex, expectedHex, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新包 SHA-256 与 GitHub digest 不一致，已拒绝。");
+            File.Move(tempPath, finalPath, overwrite: true);
+            return finalPath;
+        }
 
         try
         {
@@ -106,9 +138,7 @@ public static class UpdateService
             {
                 try
                 {
-                    await DownloadCoreAsync(asset.Url, tempPath, proxy, progress, cancellationToken);
-                    File.Move(tempPath, finalPath, overwrite: true);
-                    return finalPath;
+                    return await AttemptAsync(proxy);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -116,14 +146,14 @@ public static class UpdateService
                 }
                 catch (Exception ex)
                 {
+                    // ForceProxy 账号不回退直连，避免暴露真实 IP。
+                    if (forceProxy) throw;
                     Log.I("Update", "proxy download failed, fallback direct: " + ex.GetType().Name);
                     TryDelete(tempPath);
                 }
             }
 
-            await DownloadCoreAsync(asset.Url, tempPath, null, progress, cancellationToken);
-            File.Move(tempPath, finalPath, overwrite: true);
-            return finalPath;
+            return await AttemptAsync(null);
         }
         catch
         {
@@ -157,7 +187,8 @@ public static class UpdateService
             backupDir: backupDir,
             entryExecutable: staged.EntryExecutable,
             errorLogPath: ErrorLogPath,
-            removeFiles: staged.RemoveFiles);
+            removeFiles: staged.RemoveFiles,
+            allowedFiles: staged.AllowedCopyFiles);
 
         // 使用带 UTF-8 BOM 写入，确保 Windows PowerShell 5.1 正确解析含中文的安装路径
         File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
@@ -253,6 +284,7 @@ public static class UpdateService
         string url,
         string tempPath,
         ProxyConfiguration? proxy,
+        long expectedBytes,
         IProgress<(long Downloaded, long Total)> progress,
         CancellationToken cancellationToken)
     {
@@ -273,6 +305,8 @@ public static class UpdateService
             using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             response.EnsureSuccessStatusCode();
             var total = response.Content.Headers.ContentLength ?? -1L;
+            if (total >= 0 && total != expectedBytes)
+                throw new InvalidDataException("更新包大小与 GitHub 记录不一致，已拒绝。");
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
 
@@ -281,10 +315,14 @@ public static class UpdateService
             int read;
             while ((read = await stream.ReadAsync(buffer, cancellationToken)) > 0)
             {
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 downloaded += read;
-                progress.Report((downloaded, total));
+                if (downloaded > expectedBytes)
+                    throw new InvalidDataException("更新包下载大小超过 GitHub 记录，已拒绝。");
+                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                progress.Report((downloaded, total > 0 ? total : expectedBytes));
             }
+            if (downloaded != expectedBytes)
+                throw new InvalidDataException("更新包下载不完整，已拒绝。");
         }
         finally
         {

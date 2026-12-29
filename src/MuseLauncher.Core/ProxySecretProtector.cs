@@ -8,9 +8,15 @@ namespace MuseLauncher.Core;
 /// </summary>
 public static class ProxySecretProtector
 {
-    /// <summary>明文密码 -> 密文（Base64）。返回 null 表示加密失败，调用方回退明文。</summary>
+    /// <summary>
+    /// 明文密码 -> 密文（Base64）。返回 null/空或抛异常表示加密失败：
+    /// AccountJsonCodec 据此抛错阻止保存，绝不回退明文落盘。
+    /// </summary>
     public static Func<string, string?>? Protect { get; set; }
 
-    /// <summary>密文（Base64）-> 明文密码。返回 null 表示解密失败。</summary>
+    /// <summary>
+    /// 密文（Base64）-> 明文密码。返回 null/空或抛异常表示解密失败：
+    /// 密文保留在 Account.UndecryptableProxySecret 透传，下次保存原样写回。
+    /// </summary>
     public static Func<string, string?>? Unprotect { get; set; }
 }

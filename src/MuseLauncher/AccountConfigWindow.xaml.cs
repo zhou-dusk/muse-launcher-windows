@@ -246,8 +246,7 @@ public partial class AccountConfigWindow : Window
         {
             try
             {
-                var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
-                if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
+                if (!AccountConfigTransfer.IsAllowedAvatarExtension(Path.GetExtension(dialog.FileName)))
                     throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
                 if (new FileInfo(dialog.FileName).Length > 5 * 1024 * 1024)
                     throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
@@ -303,15 +302,16 @@ public partial class AccountConfigWindow : Window
         if (avatarImagePath.Length == 0) return "";
         if (avatarImagePath == existingImage) return existingImage;
         var source = Path.GetFullPath(avatarImagePath);
-        var extension = Path.GetExtension(source).ToLowerInvariant();
-        if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
+        var extension = AccountConfigTransfer.NormalizeAvatarExtension(Path.GetExtension(source));
+        if (extension.Length == 0)
             throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
         var info = new FileInfo(source);
         if (!info.Exists || info.Length > 5 * 1024 * 1024)
             throw new InvalidDataException(Strings.ConfigAvatarMissingOrLarge);
         var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source)));
         Directory.CreateDirectory(avatarDirectory);
-        var destination = Path.Combine(avatarDirectory, prefix + "-" + hash + extension);
+        var destination = AccountConfigTransfer.ResolvePathWithinDirectory(
+            avatarDirectory, prefix + "-" + hash + extension);
         if (!File.Exists(destination))
         {
             File.Copy(source, destination);
@@ -339,6 +339,9 @@ public partial class AccountConfigWindow : Window
             var name = LimitText(NameInput.Text.Trim(), 16);
             if (!string.IsNullOrEmpty(name)) draft.Name = name;
             draft.Proxy = proxy;
+            // 用户改动代理地址后，旧的解不开密文不再透传（新密码保存时重新加密）。
+            if (!string.Equals(proxy, original.Proxy, StringComparison.Ordinal))
+                draft.UndecryptableProxySecret = "";
             draft.ForceProxy = forceProxy;
             draft.Color = selectedColor;
             draft.Role = LimitText(RoleInput.Text.Trim(), 16);

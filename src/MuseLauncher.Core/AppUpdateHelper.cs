@@ -14,11 +14,52 @@ public static class AppUpdateHelper
         "https://github.com/zhou-dusk/muse-launcher-windows/releases/latest";
     public static readonly long AutoCheckIntervalMs = (long)TimeSpan.FromHours(24).TotalMilliseconds;
 
+    /// <summary>轻量升级包下载大小上限（现行 patch 远小于此，超限视为异常资产拒绝）。</summary>
+    public const long MaximumPatchAssetBytes = 128L * 1024 * 1024;
+    /// <summary>完整包下载大小上限（现行完整包约 69 MB，留足增长空间）。</summary>
+    public const long MaximumFullAssetBytes = 512L * 1024 * 1024;
+
+    public static long MaximumAssetBytes(bool isPatch)
+        => isPatch ? MaximumPatchAssetBytes : MaximumFullAssetBytes;
+
+    /// <summary>
+    /// 校验 GitHub asset digest（"sha256:&lt;64 位 hex&gt;"，也接受裸 hex），
+    /// 成功时输出小写 hex。缺失/格式不对返回 false，调用方必须拒绝该资产。
+    /// </summary>
+    public static bool TryNormalizeSha256Digest(string? raw, out string hex)
+    {
+        hex = "";
+        var value = (raw ?? "").Trim();
+        if (value.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            value = value["sha256:".Length..].Trim();
+        if (value.Length != 64) return false;
+        foreach (var ch in value)
+            if (!char.IsAsciiHexDigit(ch)) return false;
+        hex = value.ToLowerInvariant();
+        return true;
+    }
+
+    /// <summary>资产是否可下载：大小在上限内且带有效 GitHub digest（缺失即拒绝，不降级）。</summary>
+    public static bool IsHttpsUrl(string? url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps;
+
+    public static bool IsDownloadableAsset(long sizeBytes, bool isPatch, string? digest)
+        => sizeBytes > 0 && sizeBytes <= MaximumAssetBytes(isPatch)
+            && TryNormalizeSha256Digest(digest, out _);
+
+    /// <summary>期望资产文件名（与 build.ps1 / pack_patch.py 产出一致）；旧版/异名资产不接受，防降级。</summary>
+    public static string ExpectedAssetName(string version, bool isPatch)
+        => isPatch
+            ? $"MuseLauncher-win-x64-v{NormalizeVersion(version)}-patch.zip"
+            : $"MuseLauncher-win-x64-v{NormalizeVersion(version)}.zip";
+
     public sealed record UpdateAsset(
         string Url,
         string Name,
         long SizeBytes,
-        bool IsPatch);
+        bool IsPatch,
+        string Digest = "");
 
     public sealed record ReleaseInfo(
         string TagName,
@@ -31,27 +72,38 @@ public static class AppUpdateHelper
         string HtmlUrl,
         string PatchAssetUrl = "",
         string PatchAssetName = "",
-        long PatchAssetSizeBytes = 0L)
+        long PatchAssetSizeBytes = 0L,
+        string AssetDigest = "",
+        string PatchAssetDigest = "")
     {
         public bool HasPatchAsset => !string.IsNullOrWhiteSpace(PatchAssetUrl);
         public bool HasFullAsset => !string.IsNullOrWhiteSpace(AssetUrl);
-        public bool HasDownloadableAsset => HasPatchAsset || HasFullAsset;
+        /// <summary>可下载 = 有资产且大小合规且带有效 GitHub digest；digest 缺失不降级放行。</summary>
+        public bool HasDownloadableAsset => SelectPreferredAsset() != null;
 
-        /// <summary>按优先级选择下载资产：默认优先轻量升级包，不存在时回退完整包。</summary>
+        /// <summary>
+        /// 按优先级选择下载资产：默认优先轻量升级包，不存在或不可下载时回退完整包。
+        /// 大小超限或 digest 缺失/无效的资产一律不选。
+        /// </summary>
         public UpdateAsset? SelectPreferredAsset(bool preferPatch = true)
         {
-            if (preferPatch && HasPatchAsset)
-                return new UpdateAsset(PatchAssetUrl, PatchAssetName, PatchAssetSizeBytes, IsPatch: true);
-            if (HasFullAsset)
-                return new UpdateAsset(AssetUrl, AssetName, AssetSizeBytes, IsPatch: false);
-            if (HasPatchAsset)
-                return new UpdateAsset(PatchAssetUrl, PatchAssetName, PatchAssetSizeBytes, IsPatch: true);
-            return null;
+            var patch = HasPatchAsset && IsHttpsUrl(PatchAssetUrl)
+                && IsDownloadableAsset(PatchAssetSizeBytes, true, PatchAssetDigest)
+                ? new UpdateAsset(PatchAssetUrl, PatchAssetName, PatchAssetSizeBytes, IsPatch: true, PatchAssetDigest)
+                : null;
+            var full = HasFullAsset && IsHttpsUrl(AssetUrl)
+                && IsDownloadableAsset(AssetSizeBytes, false, AssetDigest)
+                ? new UpdateAsset(AssetUrl, AssetName, AssetSizeBytes, IsPatch: false, AssetDigest)
+                : null;
+            return preferPatch ? patch ?? full : full ?? patch;
         }
     }
 
     public static bool ShouldAutoCheck(long lastCheckAtMs, long nowMs)
         => lastCheckAtMs <= 0 || (nowMs - lastCheckAtMs) >= AutoCheckIntervalMs;
+
+    /// <summary>版本串是否可解析（数字段 + 可选预发布段）。</summary>
+    public static bool IsValidVersion(string? raw) => TryParseVersion(raw, out _, out _);
 
     /// <summary>去掉前导 v/V 与首尾空白。</summary>
     public static string NormalizeVersion(string? raw)
@@ -88,7 +140,11 @@ public static class AppUpdateHelper
         return ComparePreRelease(remotePre!, currentPre!) > 0;
     }
 
-    /// <summary>解析 GitHub Releases latest JSON，同时识别轻量升级包（-patch.zip）与完整包（.zip），跳过 WindowsSmoke 测试包。</summary>
+    /// <summary>
+    /// 解析 GitHub Releases latest JSON。只认与 tag 版本精确对应的资产名
+    /// （MuseLauncher-win-x64-v{版本}.zip / -patch.zip），旧版或异名资产不选，防降级；
+    /// 同时带回 GitHub asset digest，下载与解压前必须验（缺失拒绝，见 SelectPreferredAsset）。
+    /// </summary>
     public static ReleaseInfo? ParseReleaseJson(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
@@ -111,12 +167,15 @@ public static class AppUpdateHelper
             var assetUrl = "";
             var assetName = "";
             var assetSize = 0L;
-            var bestFullScore = -1;
+            var assetDigest = "";
 
             var patchAssetUrl = "";
             var patchAssetName = "";
             var patchAssetSize = 0L;
-            var bestPatchScore = -1;
+            var patchAssetDigest = "";
+
+            var expectedFull = ExpectedAssetName(version, isPatch: false);
+            var expectedPatch = ExpectedAssetName(version, isPatch: true);
 
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
@@ -126,34 +185,26 @@ public static class AppUpdateHelper
                     var name = asset.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
                     var dl = asset.TryGetProperty("browser_download_url", out var au) ? au.GetString() ?? "" : "";
                     var size = asset.TryGetProperty("size", out var asz) && asz.ValueKind == JsonValueKind.Number
-                        ? asz.GetInt64() : 0L;
-                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dl)) continue;
-                    if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+                        && asz.TryGetInt64(out var sizeValue) ? sizeValue : 0L;
+                    var digest = asset.TryGetProperty("digest", out var ad)
+                        && ad.ValueKind == JsonValueKind.String ? ad.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(dl)) continue;
 
-                    var lower = name.ToLowerInvariant();
-                    if (lower.Contains("smoke")) continue;
-
-                    var score = 1;
-                    if (lower.Contains("win-x64")) score += 3;
-                    if (lower.StartsWith("muselauncher")) score += 2;
-
-                    if (IsPatchAssetName(lower))
+                    if (string.Equals(name, expectedPatch, StringComparison.OrdinalIgnoreCase)
+                        && patchAssetUrl.Length == 0)
                     {
-                        if (lower.Contains("patch")) score += 1;
-                        if (score > bestPatchScore)
-                        {
-                            bestPatchScore = score;
-                            patchAssetName = name;
-                            patchAssetUrl = dl;
-                            patchAssetSize = size;
-                        }
+                        patchAssetName = name;
+                        patchAssetUrl = dl;
+                        patchAssetSize = size;
+                        patchAssetDigest = digest;
                     }
-                    else if (score > bestFullScore)
+                    else if (string.Equals(name, expectedFull, StringComparison.OrdinalIgnoreCase)
+                        && assetUrl.Length == 0)
                     {
-                        bestFullScore = score;
                         assetName = name;
                         assetUrl = dl;
                         assetSize = size;
+                        assetDigest = digest;
                     }
                 }
             }
@@ -161,7 +212,8 @@ public static class AppUpdateHelper
             return new ReleaseInfo(
                 tag, version, title.Trim(), CleanReleaseNotes(rawBody),
                 assetUrl, assetName, assetSize, htmlUrl,
-                patchAssetUrl, patchAssetName, patchAssetSize);
+                patchAssetUrl, patchAssetName, patchAssetSize,
+                assetDigest, patchAssetDigest);
         }
         catch (JsonException)
         {

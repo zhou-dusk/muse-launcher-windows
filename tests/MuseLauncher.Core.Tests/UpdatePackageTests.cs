@@ -9,6 +9,9 @@ public sealed class UpdatePackageTests : IDisposable
 {
     private readonly string tempRoot;
 
+    private static string DigestOf(string zipPath)
+        => "sha256:" + UpdatePackageHelper.ComputeFileSha256Hex(zipPath);
+
     public UpdatePackageTests()
     {
         tempRoot = Path.Combine(Path.GetTempPath(), "muse-update-tests-" + Guid.NewGuid().ToString("N"));
@@ -38,12 +41,14 @@ public sealed class UpdatePackageTests : IDisposable
             {
               "name": "MuseLauncher-win-x64-v1.2.2.zip",
               "browser_download_url": "https://example.com/full.zip",
-              "size": 72000000
+              "size": 72000000,
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             {
               "name": "MuseLauncher-win-x64-v1.2.2-patch.zip",
               "browser_download_url": "https://example.com/patch.zip",
-              "size": 1450000
+              "size": 1450000,
+              "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             }
           ]
         }
@@ -63,6 +68,8 @@ public sealed class UpdatePackageTests : IDisposable
         Assert.NotNull(preferred);
         Assert.True(preferred!.IsPatch);
         Assert.Equal("https://example.com/patch.zip", preferred.Url);
+        Assert.Equal("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            preferred.Digest);
 
         var fallback = info.SelectPreferredAsset(preferPatch: false);
         Assert.NotNull(fallback);
@@ -143,7 +150,7 @@ public sealed class UpdatePackageTests : IDisposable
         Assert.DoesNotContain(manifest.Files, f => f.Path == "System.Private.CoreLib.dll");
 
         var stageDir = Path.Combine(tempRoot, "stage");
-        var staged = UpdatePackageHelper.VerifyAndStagePackage(patchZip, stageDir, "net8.0");
+        var staged = UpdatePackageHelper.VerifyAndStagePackage(patchZip, stageDir, DigestOf(patchZip), "net8.0");
         Assert.Equal(UpdatePackageHelper.StageStatus.Ok, staged.Status);
         Assert.True(staged.IsPatch);
         Assert.Equal("1.2.2", staged.Version);
@@ -165,7 +172,8 @@ public sealed class UpdatePackageTests : IDisposable
 
         // 运行时不匹配 -> 返回 IncompatibleRuntime（触发自动回退完整包）
         var runtimeMismatch = UpdatePackageHelper.VerifyAndStagePackage(
-            patchZip, Path.Combine(tempRoot, "stage-rt"), currentRuntimeFramework: "net8.0");
+            patchZip, Path.Combine(tempRoot, "stage-rt"), DigestOf(patchZip),
+            currentRuntimeFramework: "net8.0");
         Assert.Equal(UpdatePackageHelper.StageStatus.IncompatibleRuntime, runtimeMismatch.Status);
 
         // 篡改 zip 内文件 -> SHA-256 校验失败
@@ -180,7 +188,8 @@ public sealed class UpdatePackageTests : IDisposable
         }
 
         var tamperedResult = UpdatePackageHelper.VerifyAndStagePackage(
-            tamperedZip, Path.Combine(tempRoot, "stage-tampered"), currentRuntimeFramework: "net8.0");
+            tamperedZip, Path.Combine(tempRoot, "stage-tampered"), DigestOf(tamperedZip),
+            currentRuntimeFramework: "net8.0");
         Assert.Equal(UpdatePackageHelper.StageStatus.IntegrityCheckFailed, tamperedResult.Status);
     }
 
@@ -195,7 +204,7 @@ public sealed class UpdatePackageTests : IDisposable
             using var w = new StreamWriter(entry.Open());
             w.Write("pwned");
         }
-        var evilResult = UpdatePackageHelper.VerifyAndStagePackage(evilZip, Path.Combine(tempRoot, "stage-evil"));
+        var evilResult = UpdatePackageHelper.VerifyAndStagePackage(evilZip, Path.Combine(tempRoot, "stage-evil"), DigestOf(evilZip));
         Assert.Equal(UpdatePackageHelper.StageStatus.InvalidArchive, evilResult.Status);
 
         // 传统完整包（单层目录包装，无 update-manifest.json）
@@ -207,7 +216,7 @@ public sealed class UpdatePackageTests : IDisposable
             using (var w = new StreamWriter(archive.CreateEntry("MuseLauncher-win-x64-v1.2.2/MuseLauncher.dll").Open()))
                 w.Write("dll");
         }
-        var fullResult = UpdatePackageHelper.VerifyAndStagePackage(fullZip, Path.Combine(tempRoot, "stage-full"));
+        var fullResult = UpdatePackageHelper.VerifyAndStagePackage(fullZip, Path.Combine(tempRoot, "stage-full"), DigestOf(fullZip));
         Assert.Equal(UpdatePackageHelper.StageStatus.Ok, fullResult.Status);
         Assert.False(fullResult.IsPatch);
         Assert.True(File.Exists(Path.Combine(fullResult.PayloadDir, "MuseLauncher.exe")));
@@ -224,11 +233,16 @@ public sealed class UpdatePackageTests : IDisposable
             backupDir: @"C:\Temp\backup",
             entryExecutable: "MuseLauncher.exe",
             errorLogPath: @"C:\Temp\update-error.log",
-            removeFiles: new[] { "old.dll" });
+            removeFiles: new[] { "old.dll", "accounts.json", @"backups\config.json" },
+            allowedFiles: new[] { "MuseLauncher.exe", "MuseLauncher.dll" });
 
         Assert.Contains("$TargetPid = 4321", script);
         Assert.Contains(@"C:\Users\O''Brien\桌面\Muse登录器", script);
         Assert.Contains("'old.dll'", script);
+        Assert.DoesNotContain("accounts.json", script);
+        Assert.Contains("$AllowedFiles", script);
+        Assert.Contains("foreach ($rel in $AllowedFiles)", script);
+        Assert.DoesNotContain("Get-ChildItem -LiteralPath $PayloadDir", script);
         Assert.Contains("Copy-WithRetry", script);
         Assert.Contains("Roll back", script);
         Assert.Contains("Start-Process -FilePath $launchPath", script);

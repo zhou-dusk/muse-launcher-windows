@@ -8,6 +8,7 @@ public partial class UpdateDialogWindow : Window
 {
     private readonly AppUpdateHelper.ReleaseInfo release;
     private readonly string? accountProxy;
+    private readonly bool forceProxy;
     private readonly AppUpdateHelper.UpdateAsset? preferredAsset;
     private CancellationTokenSource? downloadCts;
 
@@ -19,11 +20,13 @@ public partial class UpdateDialogWindow : Window
         string currentVersion,
         string? accountProxy,
         string? customDownloadDir,
-        ThemePalette palette)
+        ThemePalette palette,
+        bool forceProxy = false)
     {
         _ = customDownloadDir;
         this.release = release;
         this.accountProxy = accountProxy;
+        this.forceProxy = forceProxy;
         preferredAsset = release.SelectPreferredAsset(preferPatch: true);
 
         InitializeComponent();
@@ -130,21 +133,38 @@ public partial class UpdateDialogWindow : Window
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 downloadedZip = await UpdateService.DownloadPackageAsync(
-                    activeAsset, release.TagName, downloadsRoot, accountProxy, progress, downloadCts.Token);
+                    activeAsset, release.TagName, downloadsRoot, accountProxy, progress,
+                    downloadCts.Token, forceProxy);
 
                 DownloadProgress.IsIndeterminate = true;
                 StatusText.Text = Strings.UpdateVerifying;
 
+                // staging 目录名不拼 tag/版本号，避免恶意 tag 造成路径穿越递归删除。
                 stagingDir = Path.Combine(
                     UpdateService.UpdatesRootDirectory,
-                    $"stage-{release.VersionName}-{Guid.NewGuid():N}"[..Math.Min(48, $"stage-{release.VersionName}-{Guid.NewGuid():N}".Length)]);
+                    "stage-" + Guid.NewGuid().ToString("N"));
 
                 var zipForVerify = downloadedZip;
                 var dirForVerify = stagingDir;
+                var digestForVerify = activeAsset.Digest;
                 staged = await Task.Run(
                     () => UpdatePackageHelper.VerifyAndStagePackage(
-                        zipForVerify, dirForVerify, UpdatePackageHelper.CurrentRuntimeFramework),
+                        zipForVerify, dirForVerify, digestForVerify,
+                        UpdatePackageHelper.CurrentRuntimeFramework),
                     downloadCts.Token);
+
+                // 清单版本必须与 release 版本一致，防旧版 patch 冒充新版降级安装。
+                if (staged.Status == UpdatePackageHelper.StageStatus.Ok
+                    && staged.Version.Length > 0
+                    && !string.Equals(staged.Version, release.VersionName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    staged = staged with
+                    {
+                        Status = UpdatePackageHelper.StageStatus.IntegrityCheckFailed,
+                        ErrorMessage = "Update manifest version does not match the release version.",
+                    };
+                }
 
                 if (staged.Status == UpdatePackageHelper.StageStatus.IncompatibleRuntime
                     && activeAsset.IsPatch

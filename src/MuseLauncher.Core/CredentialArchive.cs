@@ -149,6 +149,7 @@ public static class CredentialArchive
             if (account.Tags is null || account.Tags.Count > MaximumTags) throw InvalidContent();
             foreach (var tag in account.Tags) CheckText(tag, 256);
             CheckText(account.AvatarExtension, 5);
+            account.AvatarExtension = AccountConfigTransfer.NormalizeAvatarExtension(account.AvatarExtension);
             account.AvatarManual = (account.AvatarManual ?? account.AvatarImage is { Length: > 0 })
                 && account.AvatarImage is { Length: > 0 };
             if (account.AvatarImage is null)
@@ -158,7 +159,7 @@ public static class CredentialArchive
             else
             {
                 if (account.AvatarImage.Length is 0 or > MaximumAvatarBytes ||
-                    !(account.AvatarExtension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
+                    account.AvatarExtension.Length == 0)
                     throw InvalidContent();
                 totalAvatarBytes += account.AvatarImage.Length;
                 if ((totalAvatarBytes + 2) / 3 * 4 > MaximumPayloadBytes) throw InvalidContent();

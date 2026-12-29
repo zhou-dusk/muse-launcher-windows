@@ -131,6 +131,7 @@ public sealed class AccountsStore
                 AvatarImage = draft.AvatarImage,
                 AvatarManual = draft.AvatarManual && draft.AvatarImage.Length > 0,
                 Proxy = draft.Proxy,
+                UndecryptableProxySecret = draft.UndecryptableProxySecret,
                 ForceProxy = draft.ForceProxy,
                 Color = draft.Color,
                 Role = draft.Role,
@@ -172,6 +173,7 @@ public sealed class AccountsStore
                     AvatarImage = draft.AvatarImage,
                     AvatarManual = draft.AvatarManual && draft.AvatarImage.Length > 0,
                     Proxy = draft.Proxy,
+                    UndecryptableProxySecret = draft.UndecryptableProxySecret,
                     ForceProxy = draft.ForceProxy,
                     Color = draft.Color,
                     Role = draft.Role,
@@ -277,7 +279,8 @@ public sealed class AccountsStore
     public bool TrySetDetectedEmail(long id, string? email)
     {
         var normalized = EmailHelper.Normalize(email);
-        if (normalized.Length == 0) return false;
+        // 自动识别只接受合理邮箱，假片段不落盘（手动短邮箱走 Update，不受此限）。
+        if (normalized.Length == 0 || !EmailHelper.IsPlausibleDetected(normalized)) return false;
         lock (gate)
         {
             var index = accounts.FindIndex(account => account.Id == id);
@@ -344,6 +347,26 @@ public sealed class AccountsStore
         {
             var index = accounts.FindIndex(account => account.Id == id);
             if (index < 0 || accounts[index].EmailManual || accounts[index].Email.Length == 0)
+                return false;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate[index].Email = "";
+            candidate[index].EmailManual = false;
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 全路径扫描仍读不到真邮箱时，清除已存的明显假邮箱（旧扫描切出的片段）；
+    /// 手动邮箱与合理邮箱永不清除。返回是否更新。
+    /// </summary>
+    public bool ClearObviouslyFakeEmail(long id)
+    {
+        lock (gate)
+        {
+            var index = accounts.FindIndex(account => account.Id == id);
+            if (index < 0 || accounts[index].EmailManual
+                || !EmailHelper.IsObviouslyFake(accounts[index].Email))
                 return false;
             var candidate = accounts.Select(account => account.Clone()).ToList();
             candidate[index].Email = "";

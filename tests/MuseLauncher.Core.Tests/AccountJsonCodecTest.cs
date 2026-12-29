@@ -158,4 +158,90 @@ public class AccountJsonCodecTest
             ProxySecretProtector.Unprotect = null;
         }
     }
+
+    /// <summary>加密失败必须抛错阻止保存，绝不把代理密码明文写进 accounts.json。</summary>
+    [Fact]
+    public void ProxyPassword_ProtectFailure_ThrowsAndNeverPlaintext()
+    {
+        ProxySecretProtector.Protect = _ => null;
+        ProxySecretProtector.Unprotect = _ => null;
+        try
+        {
+            var account = new Account(9, "a") { Proxy = "http://user:s3cret@1.2.3.4:8080" };
+            var ex = Assert.Throws<InvalidDataException>(
+                () => AccountJsonCodec.ToJson(new[] { account }));
+            Assert.DoesNotContain("s3cret", ex.Message);
+        }
+        finally
+        {
+            ProxySecretProtector.Protect = null;
+            ProxySecretProtector.Unprotect = null;
+        }
+    }
+
+    [Fact]
+    public void ProxyPassword_ProtectThrows_ThrowsAndNeverPlaintext()
+    {
+        ProxySecretProtector.Protect = _ => throw new InvalidOperationException("dpapi down");
+        ProxySecretProtector.Unprotect = _ => null;
+        try
+        {
+            var account = new Account(9, "a") { Proxy = "socks5://user:s3cret@1.2.3.4:1080" };
+            Assert.Throws<InvalidDataException>(() => AccountJsonCodec.ToJson(new[] { account }));
+        }
+        finally
+        {
+            ProxySecretProtector.Protect = null;
+            ProxySecretProtector.Unprotect = null;
+        }
+    }
+
+    /// <summary>解密失败（换机/换用户）后保存，密文必须原样保留，不能被一次保存抹掉。</summary>
+    [Fact]
+    public void ProxyPassword_UnprotectFailure_PreservesCiphertextAcrossSave()
+    {
+        const string stored = "[{\"id\":9,\"name\":\"a\","
+            + "\"proxy\":\"http://user@1.2.3.4:8080\",\"proxySecret\":\"cipher-text\"}]";
+        ProxySecretProtector.Protect = plain => "enc:" + plain;
+        ProxySecretProtector.Unprotect = _ => null;
+        try
+        {
+            var loaded = Assert.Single(AccountJsonCodec.FromJsonOrNull(stored)!);
+            Assert.Equal("http://user@1.2.3.4:8080", loaded.Proxy);
+            Assert.Equal("cipher-text", loaded.UndecryptableProxySecret);
+
+            // 模拟额度/邮箱等自动保存触发的整表落盘：密文透传不丢。
+            var saved = AccountJsonCodec.ToJson(new[] { loaded })!;
+            Assert.Contains("cipher-text", saved);
+            Assert.Contains("proxySecret", saved);
+
+            var reloaded = Assert.Single(AccountJsonCodec.FromJsonOrNull(saved)!);
+            Assert.Equal("cipher-text", reloaded.UndecryptableProxySecret);
+        }
+        finally
+        {
+            ProxySecretProtector.Protect = null;
+            ProxySecretProtector.Unprotect = null;
+        }
+    }
+
+    [Fact]
+    public void ProxyPassword_UnprotectThrows_PreservesCiphertext()
+    {
+        const string stored = "[{\"id\":9,\"name\":\"a\","
+            + "\"proxy\":\"http://user@1.2.3.4:8080\",\"proxySecret\":\"cipher-text\"}]";
+        ProxySecretProtector.Protect = plain => "enc:" + plain;
+        ProxySecretProtector.Unprotect = _ => throw new InvalidOperationException("dpapi down");
+        try
+        {
+            var loaded = Assert.Single(AccountJsonCodec.FromJsonOrNull(stored)!);
+            Assert.Equal("cipher-text", loaded.UndecryptableProxySecret);
+            Assert.Contains("cipher-text", AccountJsonCodec.ToJson(new[] { loaded })!);
+        }
+        finally
+        {
+            ProxySecretProtector.Protect = null;
+            ProxySecretProtector.Unprotect = null;
+        }
+    }
 }

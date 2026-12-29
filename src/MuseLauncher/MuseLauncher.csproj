@@ -9,16 +9,24 @@
     <LangVersion>12</LangVersion>
     <RootNamespace>MuseLauncher</RootNamespace>
     <AssemblyName>MuseLauncher</AssemblyName>
-    <Version>2.0.5</Version>
-    <AssemblyVersion>2.0.5.0</AssemblyVersion>
-    <FileVersion>2.0.5.0</FileVersion>
-    <InformationalVersion>2.0.5</InformationalVersion>
+    <Version>2.0.8</Version>
+    <AssemblyVersion>2.0.8.0</AssemblyVersion>
+    <FileVersion>2.0.8.0</FileVersion>
+    <InformationalVersion>2.0.8</InformationalVersion>
     <Product>Muse 登录器 (Windows)</Product>
     <ApplicationIcon>app_icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 在 Linux/macOS 上交叉构建 WPF/Windows 桌面应用所需 -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- 包体积裁剪：卫星资源只保留简体中文与英文（应用文案仅中英，其余 11 种语言不进包） -->
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- 发布包不带调试符号 -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,5 +38,13 @@
   <ItemGroup>
     <ProjectReference Include="..\MuseLauncher.Core\MuseLauncher.Core.csproj" />
   </ItemGroup>
+
+  <!-- 发布目录去掉第三方文档 xml（WebView2 等），运行时不需要 -->
+  <Target Name="RemovePublishXmlDocs" AfterTargets="Publish">
+    <ItemGroup>
+      <_PublishXmlDocs Include="$(PublishDir)/*.xml" />
+    </ItemGroup>
+    <Delete Files="@(_PublishXmlDocs)" />
+  </Target>
 
 </Project>

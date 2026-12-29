@@ -15,6 +15,7 @@ public partial class App : Application
 {
     private Mutex? singleInstanceMutex;
     private bool ownsMutex;
+    private IReadOnlyList<DataDirectoryLock> dataDirectoryLocks = Array.Empty<DataDirectoryLock>();
     private CancellationTokenSource? pipeCts;
     private Task? pipeTask;
     private string pipeName = "";
@@ -42,6 +43,35 @@ public partial class App : Application
                 Shutdown(0);
                 return;
             }
+
+            // 数据目录文件锁：按用户互斥量只覆盖同一会话，跨会话/跨用户同开同一份
+            // 账号数据与 WebView2 Profile 会双写损坏 LevelDB。锁漫游账号目录与
+            // 本地 Profile 根目录两处，拿到锁才建主窗口；拿不到给人话提示并退出，
+            // 绝不静默双开。锁持有到进程退出（OnExit 释放）。
+            var lockResult = DataDirectoryLock.TryAcquireAll(
+                new[]
+                {
+                    Path.Combine(Environment.GetFolderPath(
+                        Environment.SpecialFolder.ApplicationData), "MuseLauncher"),
+                    Path.Combine(Environment.GetFolderPath(
+                        Environment.SpecialFolder.LocalApplicationData), "MuseLauncher"),
+                },
+                DataDirectoryLock.HolderInfo.Current(UpdateService.CurrentVersion),
+                out var locks);
+            if (lockResult.Status != DataDirectoryLock.AcquireStatus.Acquired)
+            {
+                Log.I("App", "data directory lock not acquired: " + lockResult.Status
+                    + " error=" + (lockResult.Error?.GetType().Name ?? "none"));
+                MessageBox.Show(
+                    lockResult.Status == DataDirectoryLock.AcquireStatus.AlreadyHeld
+                        ? Strings.F(nameof(Strings.AppDataDirLockedFmt),
+                            DescribeLockHolder(lockResult.Holder))
+                        : Strings.AppDataDirLockFailed,
+                    Strings.AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(0);
+                return;
+            }
+            dataDirectoryLocks = locks;
 
             if (!IsWebView2RuntimeAvailable())
             {
@@ -86,9 +116,23 @@ public partial class App : Application
         };
     }
 
+    private static string DescribeLockHolder(DataDirectoryLock.HolderInfo? holder)
+    {
+        if (holder == null || holder.ProcessId <= 0)
+            return Strings.AppDataDirLockHolderUnknown;
+        var where = holder.MachineName.Length > 0 ? holder.MachineName : "-";
+        var started = holder.StartedAtUtc == DateTimeOffset.MinValue
+            ? "-"
+            : holder.StartedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        return Strings.F(nameof(Strings.AppDataDirLockHolderFmt),
+            holder.ProcessId, where, started);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         pipeCts?.Cancel();
+        foreach (var dataLock in dataDirectoryLocks) dataLock.Dispose();
+        dataDirectoryLocks = Array.Empty<DataDirectoryLock>();
         if (ownsMutex)
         {
             try { singleInstanceMutex?.ReleaseMutex(); } catch (ApplicationException) { }

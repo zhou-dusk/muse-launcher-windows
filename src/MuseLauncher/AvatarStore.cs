@@ -31,7 +31,8 @@ public static class AvatarStore
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "MuseLauncher", "avatars");
 
-    public static string ResolvePath(string fileName) => Path.Combine(AvatarsRoot, Path.GetFileName(fileName));
+    public static string ResolvePath(string fileName) =>
+        AccountConfigTransfer.ResolvePathWithinDirectory(AvatarsRoot, Path.GetFileName(fileName));
 
     /// <summary>读取用户选择的图片，居中裁成正方形并缩放到 128×128 PNG 原子保存，返回文件名。</summary>
     public static string ImportImage(long accountId, string sourceFilePath)
@@ -49,7 +50,7 @@ public static class AvatarStore
         var (png, resized) = EncodeSquarePng(source);
         Directory.CreateDirectory(AvatarsRoot);
         var fileName = $"acct_{accountId}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.png";
-        var targetPath = Path.Combine(AvatarsRoot, fileName);
+        var targetPath = AccountConfigTransfer.ResolvePathWithinDirectory(AvatarsRoot, fileName);
         WriteAtomic(targetPath, png);
         Cache[targetPath] = resized;
         return fileName;
@@ -68,7 +69,8 @@ public static class AvatarStore
         {
             Directory.CreateDirectory(directory);
             var animatedHash = Convert.ToHexString(SHA256.HashData(bytes))[..16].ToLowerInvariant();
-            var animatedPath = Path.Combine(directory, $"acct{accountId}-auto-{animatedHash}{animatedExtension}");
+            var animatedPath = AccountConfigTransfer.ResolvePathWithinDirectory(
+                directory, $"acct{accountId}-auto-{animatedHash}{animatedExtension}");
             if (!File.Exists(animatedPath)) WriteAtomic(animatedPath, bytes);
             return animatedPath;
         }
@@ -86,7 +88,8 @@ public static class AvatarStore
         var (png, resized) = EncodeSquarePng(source);
         Directory.CreateDirectory(directory);
         var hash = Convert.ToHexString(SHA256.HashData(png))[..16].ToLowerInvariant();
-        var targetPath = Path.Combine(directory, $"acct{accountId}-auto-{hash}.png");
+        var targetPath = AccountConfigTransfer.ResolvePathWithinDirectory(
+            directory, $"acct{accountId}-auto-{hash}.png");
         if (!File.Exists(targetPath)) WriteAtomic(targetPath, png);
         Cache[targetPath] = resized;
         return targetPath;
@@ -412,7 +415,9 @@ public static class AvatarStore
         if (Path.IsPathRooted(trimmed)) return;
         var safeName = Path.GetFileName(trimmed);
         if (string.IsNullOrEmpty(safeName)) return;
-        var fullPath = Path.Combine(AvatarsRoot, safeName);
+        string fullPath;
+        try { fullPath = AccountConfigTransfer.ResolvePathWithinDirectory(AvatarsRoot, safeName); }
+        catch (InvalidDataException) { return; }
         Cache.TryRemove(fullPath, out _);
         Cache.TryRemove(safeName, out _);
         try

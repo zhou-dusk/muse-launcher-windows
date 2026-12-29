@@ -26,6 +26,13 @@ public class Account
     /// <summary>代理地址，空 = 跟随系统网络</summary>
     public string Proxy { get; set; } = "";
 
+    /// <summary>
+    /// 本机无法解密的代理密码密文（换机/换用户后 DPAPI 解不开时保留透传，
+    /// 保存时原样写回 proxySecret，绝不因一次保存把密文抹掉）。
+    /// 仅本地持久化，不随导入导出迁移；用户改动代理地址时由编辑入口清除。
+    /// </summary>
+    public string UndecryptableProxySecret { get; set; } = "";
+
     /// <summary>取消浏览器的本机地址代理绕过；不是系统级防直连。</summary>
     public bool ForceProxy { get; set; }
 
@@ -73,6 +80,7 @@ public class Account
         AvatarImage = AvatarImage,
         AvatarManual = AvatarManual,
         Proxy = Proxy,
+        UndecryptableProxySecret = UndecryptableProxySecret,
         ForceProxy = ForceProxy,
         Color = Color,
         Role = Role,

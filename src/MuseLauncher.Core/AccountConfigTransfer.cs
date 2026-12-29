@@ -67,6 +67,44 @@ public static class AccountConfigTransfer
     public const int MaximumAccounts = 200;
     public const long MaximumFileBytes = 32L * 1024 * 1024;
 
+    /// <summary>头像扩展名白名单，与 .musecred（CredentialArchive）口径一致；其余一律拒绝。</summary>
+    private static readonly HashSet<string> AllowedAvatarExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp",
+    };
+
+    /// <summary>白名单内返回小写扩展名，否则返回空（调用方据此拒绝，绝不把原值拼进路径）。</summary>
+    public static string NormalizeAvatarExtension(string? raw)
+    {
+        var ext = (raw ?? "").Trim().ToLowerInvariant();
+        return AllowedAvatarExtensions.Contains(ext) ? ext : "";
+    }
+
+    public static bool IsAllowedAvatarExtension(string? raw) => NormalizeAvatarExtension(raw).Length > 0;
+
+    /// <summary>
+    /// 把单个文件名解析到指定目录的直接子文件：文件名含分隔符/盘符/.. 或规范化后
+    /// 不在目录内一律抛 InvalidDataException。头像等导入落盘必须经此校验。
+    /// </summary>
+    public static string ResolvePathWithinDirectory(string directory, string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            throw new InvalidDataException("目标目录无效");
+        if (string.IsNullOrWhiteSpace(fileName)
+            || fileName.IndexOfAny(['/', '\\', ':', '\0']) >= 0
+            || fileName is "." or ".."
+            || Path.IsPathRooted(fileName))
+            throw new InvalidDataException("文件名无效，已拒绝写入");
+        var root = Path.GetFullPath(directory);
+        var target = Path.GetFullPath(Path.Combine(root, fileName));
+        var parent = Path.GetDirectoryName(target);
+        var rootTrimmed = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!string.Equals(parent, rootTrimmed.Length == 0 ? root : rootTrimmed,
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("目标路径超出允许目录，已拒绝写入");
+        return target;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -131,8 +169,11 @@ public static class AccountConfigTransfer
             var (image, extension) = avatarLoader?.Invoke(account) ?? (null, "");
             if (image is { Length: > 0 })
             {
+                var normalizedExtension = NormalizeAvatarExtension(extension);
+                if (normalizedExtension.Length == 0)
+                    throw new InvalidDataException("头像扩展名不受支持，未导出");
                 item.AvatarImageBase64 = Convert.ToBase64String(image);
-                item.AvatarExtension = extension;
+                item.AvatarExtension = normalizedExtension;
             }
             bundle.Accounts.Add(item);
         }
@@ -165,13 +206,22 @@ public static class AccountConfigTransfer
             account.Tags ??= new();
             // 纵深防御：即便文件里带了代理密码，配置导入也不接受。
             account.Proxy = StripProxyPassword(account.Proxy);
-            account.AvatarExtension ??= "";
+            // 头像扩展名白名单（与 .musecred 一致）：带图片时必须在白名单内，
+            // 形如 /../../evil.bat 的穿越扩展名整包拒绝；无图片时不保留扩展名。
+            account.AvatarExtension = NormalizeAvatarExtension(account.AvatarExtension);
             account.AvatarManual = (account.AvatarManual ?? !string.IsNullOrEmpty(account.AvatarImageBase64))
                 && !string.IsNullOrEmpty(account.AvatarImageBase64);
-            if (account.AvatarImageBase64 != null)
+            if (!string.IsNullOrEmpty(account.AvatarImageBase64))
             {
+                if (account.AvatarExtension.Length == 0)
+                    throw new InvalidDataException("配置文件中有头像扩展名不受支持");
                 try { _ = Convert.FromBase64String(account.AvatarImageBase64); }
                 catch (FormatException ex) { throw new InvalidDataException("配置文件中有头像数据损坏", ex); }
+            }
+            else
+            {
+                account.AvatarImageBase64 = null;
+                account.AvatarExtension = "";
             }
         }
         bundle.Accounts = bundle.Accounts.OrderBy(a => a.Order).ToList();

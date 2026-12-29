@@ -526,6 +526,10 @@ public static class Strings
     public static string BtnExit => T(nameof(BtnExit));
     public static string AppNoUser => T(nameof(AppNoUser));
     public static string AppAlreadyRunning => T(nameof(AppAlreadyRunning));
+    public static string AppDataDirLockedFmt => T(nameof(AppDataDirLockedFmt));
+    public static string AppDataDirLockHolderFmt => T(nameof(AppDataDirLockHolderFmt));
+    public static string AppDataDirLockHolderUnknown => T(nameof(AppDataDirLockHolderUnknown));
+    public static string AppDataDirLockFailed => T(nameof(AppDataDirLockFailed));
     public static string AppStartupFailedPrefix => T(nameof(AppStartupFailedPrefix));
     public static string WebErrCertMismatch => T(nameof(WebErrCertMismatch));
     public static string WebErrCertExpired => T(nameof(WebErrCertExpired));
@@ -1006,6 +1010,10 @@ public static class Strings
         [nameof(BtnExit)] = "退出",
         [nameof(AppNoUser)] = "无法识别当前 Windows 用户",
         [nameof(AppAlreadyRunning)] = "已有启动器正在运行，但未能连接。请关闭原窗口后重试。",
+        [nameof(AppDataDirLockedFmt)] = "Muse 登录器已经在运行（{0}），为避免账号数据损坏，本次没有打开。\n\n请切换到已打开的窗口使用；如果那个窗口已经关闭，请稍等几秒再重新打开。",
+        [nameof(AppDataDirLockHolderFmt)] = "可能由进程 {0} 占用，{1}，启动于 {2}",
+        [nameof(AppDataDirLockHolderUnknown)] = "另一个窗口正在使用同一份账号数据",
+        [nameof(AppDataDirLockFailed)] = "无法锁定账号数据目录，为避免数据损坏，本次没有打开。\n\n请检查磁盘空间、文件夹权限，或杀毒软件是否拦截后重试。",
         [nameof(AppStartupFailedPrefix)] = "启动失败，未创建或覆盖账号数据：\n",
         [nameof(WebErrCertMismatch)] = "证书域名不匹配",
         [nameof(WebErrCertExpired)] = "证书已过期",
@@ -1599,6 +1607,10 @@ public static class Strings
         [nameof(BtnExit)] = "Exit",
         [nameof(AppNoUser)] = "Unable to identify current Windows user",
         [nameof(AppAlreadyRunning)] = "Another instance is already running but unreachable. Close the existing window and retry.",
+        [nameof(AppDataDirLockedFmt)] = "Muse Launcher is already running ({0}). To avoid corrupting account data, this copy was not opened.\n\nSwitch to the window that is already open; if it has closed, wait a few seconds and try again.",
+        [nameof(AppDataDirLockHolderFmt)] = "possibly held by process {0} on {1}, started {2}",
+        [nameof(AppDataDirLockHolderUnknown)] = "another window is using the same account data",
+        [nameof(AppDataDirLockFailed)] = "Could not lock the account data folder. To avoid corrupting data, this copy was not opened.\n\nCheck disk space, folder permissions, or antivirus blocking, then try again.",
         [nameof(AppStartupFailedPrefix)] = "Startup failed; account data was not created or overwritten:\n",
         [nameof(WebErrCertMismatch)] = "Certificate domain mismatch",
         [nameof(WebErrCertExpired)] = "Certificate expired",

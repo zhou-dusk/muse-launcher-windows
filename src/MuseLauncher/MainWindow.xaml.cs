@@ -120,7 +120,7 @@ public partial class MainWindow : Window
         toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         toastTimer.Tick += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         idleSuspendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
-        idleSuspendTimer.Tick += async (_, _) => await SuspendIdleBackgroundSessionsAsync();
+        idleSuspendTimer.Tick += async (_, _) => await ApplyKeepAliveTiersAsync();
         idleSuspendTimer.Start();
 
         Closing += OnClosing;
@@ -461,15 +461,16 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return sidebarBackgroundId;
         try
         {
-            var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
-            if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp"))
+            var extension = AccountConfigTransfer.NormalizeAvatarExtension(Path.GetExtension(dialog.FileName));
+            if (extension.Length == 0)
                 throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
             if (new FileInfo(dialog.FileName).Length > 10 * 1024 * 1024)
                 throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
             var dir = Path.Combine(appDataDir, "backgrounds");
             Directory.CreateDirectory(dir);
             var name = "bg-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + extension;
-            File.Copy(dialog.FileName, Path.Combine(dir, name), overwrite: true);
+            File.Copy(dialog.FileName,
+                AccountConfigTransfer.ResolvePathWithinDirectory(dir, name), overwrite: true);
             store.SetSidebarBackgroundImage(name);
             return SetSidebarBackground(Appearance.ImageBackgroundId);
         }
@@ -607,11 +608,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private string? GetActiveAccountProxy()
+    /// <summary>更新检查/下载借用的代理及其 ForceProxy 标记（强制代理时不回退直连）。</summary>
+    private (string? Proxy, bool ForceProxy) GetActiveAccountProxySettings()
     {
         var current = store.FindById(store.GetCurrentId());
-        if (!string.IsNullOrWhiteSpace(current?.Proxy)) return current.Proxy;
-        return store.All().FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.Proxy))?.Proxy;
+        if (!string.IsNullOrWhiteSpace(current?.Proxy)) return (current.Proxy, current.ForceProxy);
+        var fallback = store.All().FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.Proxy));
+        return (fallback?.Proxy, fallback?.ForceProxy == true);
     }
 
     private async Task AutoCheckUpdateSoonAsync()
@@ -624,7 +627,9 @@ public partial class MainWindow : Window
             var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!AppUpdateHelper.ShouldAutoCheck(store.GetLastUpdateCheckAt(), nowMs)) return;
 
-            var release = await UpdateService.FetchLatestReleaseAsync(GetActiveAccountProxy(), lifetime.Token);
+            var proxySettings = GetActiveAccountProxySettings();
+            var release = await UpdateService.FetchLatestReleaseAsync(
+                proxySettings.Proxy, lifetime.Token, proxySettings.ForceProxy);
             if (closing) return;
             try { store.SetLastUpdateCheckAt(nowMs); } catch { }
             if (release != null && AppUpdateHelper.IsNewerVersion(release.VersionName, UpdateService.CurrentVersion))
@@ -650,7 +655,9 @@ public partial class MainWindow : Window
         Toast(Strings.ToastUpdateChecking);
         try
         {
-            var release = await UpdateService.FetchLatestReleaseAsync(GetActiveAccountProxy(), lifetime.Token);
+            var proxySettings = GetActiveAccountProxySettings();
+            var release = await UpdateService.FetchLatestReleaseAsync(
+                proxySettings.Proxy, lifetime.Token, proxySettings.ForceProxy);
             if (closing) return;
             try { store.SetLastUpdateCheckAt(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); } catch { }
             if (release == null)
@@ -683,8 +690,10 @@ public partial class MainWindow : Window
 
     private void ShowUpdateDialog(AppUpdateHelper.ReleaseInfo release)
     {
+        var proxySettings = GetActiveAccountProxySettings();
         var dialog = new UpdateDialogWindow(
-            release, UpdateService.CurrentVersion, GetActiveAccountProxy(), store.GetDownloadDirectory(), palette)
+            release, UpdateService.CurrentVersion, proxySettings.Proxy,
+            store.GetDownloadDirectory(), palette, proxySettings.ForceProxy)
         { Owner = this };
         dialog.ShowDialog();
         if (dialog.UpgradeLaunched)
@@ -693,26 +702,32 @@ public partial class MainWindow : Window
         }
     }
 
-    // ---------- 后台闲置挂起省内存 ----------
+    // ---------- 后台内存保活分档（活跃/闲置低内存/深度挂起） ----------
 
-    private async Task SuspendIdleBackgroundSessionsAsync()
+    private async Task ApplyKeepAliveTiersAsync()
     {
         if (closing) return;
         var current = sessions.Current;
         var snapshot = sessions.Snapshot();
         var now = Environment.TickCount64;
-        var activities = snapshot.Select(kv => new IdleSuspendPolicy.SessionActivity(
-            kv.Key,
-            ReferenceEquals(current, kv.Value),
-            kv.Value.IsSuspended,
-            kv.Value.IsBusyInBackground,
-            kv.Value.LastActiveAt));
-
-        foreach (var id in IdleSuspendPolicy.SelectAccountsToSuspend(activities, now))
+        foreach (var (id, host) in snapshot)
         {
             if (closing) return;
-            if (snapshot.TryGetValue(id, out var host) && !sessions.IsCurrent(id, host))
-                await host.TrySuspendAsync();
+            var isCurrent = ReferenceEquals(current, host);
+            // 额度/头像/邮箱探针进行中视为忙碌：只降闲置档，绝不深度挂起，
+            // 否则挂起期间脚本不执行，抓取会悬空或失败。
+            var busy = host.IsBusyInBackground
+                || quotaProbeInFlight.Contains(id)
+                || emailProbeInFlight.Contains(id)
+                || avatarApplyInFlight.Contains(id);
+            var tier = IdleSuspendPolicy.DecideTier(
+                new IdleSuspendPolicy.SessionActivity(
+                    id, isCurrent, host.IsSuspended, busy, host.LastActiveAt), now);
+            if (!isCurrent && tier == IdleSuspendPolicy.KeepAliveTier.Active
+                && host.KeepAliveTier == IdleSuspendPolicy.KeepAliveTier.Active)
+                continue; // 保活窗口内的后台账号不动，避免每分钟空转调用
+            if (!isCurrent || tier != host.KeepAliveTier)
+                await host.ApplyKeepAliveTierAsync(tier);
         }
     }
 
@@ -1049,6 +1064,7 @@ public partial class MainWindow : Window
             var draft = new Account(0, "")
             {
                 Proxy = previous?.Proxy ?? "",
+                UndecryptableProxySecret = previous?.UndecryptableProxySecret ?? "",
                 ForceProxy = previous?.ForceProxy == true,
             };
             Account? created = null;
@@ -1204,8 +1220,8 @@ public partial class MainWindow : Window
     /// 邮箱与头像自动获取：每次点进账号（切换/页面加载完成）且已登录时重新读取。
     /// 路径顺序：1) 主页面扫描邮箱，头像多轮延迟扫描、候选稳定后才落盘
     /// （页面先渲染默认头像、真实头像随后换上，早期单次扫描会存错默认图）；
-    /// 2) 邮箱未识别时同会话 fetch Meta 账号中心（跨域多半被 CORS 挡）；
-    /// 3) 邮箱或头像仍为空时隐藏 WebView 加载账号中心页面扫描
+    /// 2) 邮箱或头像仍为空（或已存邮箱明显是假片段/@muse.ai）时隐藏 WebView 加载账号中心页面扫描，
+    /// 全路径读不到真邮箱则清除假邮箱；
     /// （不显示、不自动点设置）。邮箱手动填写优先不覆盖，非手动每次进入更新；头像手动选择
     /// 不覆盖。全都识别不到保留现值，不打扰用户。弹窗路径见 OnPopupProfileCandidates。
     /// </summary>
@@ -1226,7 +1242,7 @@ public partial class MainWindow : Window
             var needAvatar = !account.AvatarManual;
             var needEmail = !account.EmailManual;
             var email = needEmail
-                ? EmailHelper.ExtractFirst(
+                ? EmailHelper.ExtractDetected(
                     ParseEmailCandidates(await host.EvalEmailCandidatesAsync()))
                 : account.Email;
             if (needEmail && email.Length > 0) ApplyDetectedEmail(id, email, "main");
@@ -1235,24 +1251,22 @@ public partial class MainWindow : Window
                 avatarDone = await TryApplySettledAvatarAsync(host);
             if (email.Length > 0 && avatarDone) return;
 
-            if (needEmail && email.Length == 0)
-            {
-                email = EmailHelper.ExtractFirst(
-                    ParseEmailCandidates(await host.FetchAccountsCenterEmailCandidatesAsync()));
-                if (email.Length > 0) ApplyDetectedEmail(id, email, "fetch");
-            }
-
             // 隐藏页加载成本较高：仅邮箱为空，或头像为空且非手动时走这条。
             account = store.FindById(id);
             if (account == null) return;
             var avatarMissing = !account.AvatarManual && account.AvatarImage.Length == 0;
-            if ((account.EmailManual || account.Email.Length != 0) && !avatarMissing) return;
+            if ((account.EmailManual || (account.Email.Length != 0 && !EmailHelper.IsObviouslyFake(account.Email))) && !avatarMissing) return;
             if (closing || host.IsDisposed || !sessions.IsRegistered(id, host)) return;
             var (emailRaw, avatarRaw) =
                 await host.EvalAccountsCenterProfileCandidatesAsync(lifetime.Token);
-            email = EmailHelper.ExtractFirst(ParseEmailCandidates(emailRaw));
+            email = EmailHelper.ExtractDetected(ParseEmailCandidates(emailRaw));
             if (!account.EmailManual && email.Length > 0)
                 ApplyDetectedEmail(id, email, "accountscenter");
+            else if (!account.EmailManual && store.ClearObviouslyFakeEmail(id))
+            {
+                Log.I("MuseAuth", $"email fake cleared id={id} source=accountscenter");
+                if (editId < 0 && confirmDelId < 0) RenderAccounts();
+            }
             if (avatarMissing)
                 await TryApplyDetectedAvatarAsync(host, avatarRaw, "accountscenter");
         }
@@ -1316,7 +1330,7 @@ public partial class MainWindow : Window
         if (closing || credentialTransferBusy) return;
         var account = store.FindById(host.AccountId);
         if (account == null || !account.Logged) return;
-        var email = EmailHelper.ExtractFirst(ParseEmailCandidates(emailRaw));
+        var email = EmailHelper.ExtractDetected(ParseEmailCandidates(emailRaw));
         if (email.Length > 0) ApplyDetectedEmail(host.AccountId, email, "popup");
         if (account.AvatarManual) return;
         var best = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
