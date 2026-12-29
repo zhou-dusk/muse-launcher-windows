@@ -16,6 +16,7 @@ public sealed class PopupAuthWindow : Window
     private readonly WebView2 webView = new();
     private readonly CoreWebView2Environment environment;
     private readonly Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth;
+    private readonly Func<string>? avatarScanScriptProvider;
     private readonly Action<string, string, int>? onProfileCandidates;
     private bool closed;
     // 资料扫描代次：新导航开始新一轮，旧轮次自动失效，避免多轮交错回填。
@@ -24,10 +25,12 @@ public sealed class PopupAuthWindow : Window
     public PopupAuthWindow(
         CoreWebView2Environment environment,
         Action<CoreWebView2BasicAuthenticationRequestedEventArgs>? onBasicAuth = null,
+        Func<string>? avatarScanScriptProvider = null,
         Action<string, string, int>? onProfileCandidates = null)
     {
         this.environment = environment;
         this.onBasicAuth = onBasicAuth;
+        this.avatarScanScriptProvider = avatarScanScriptProvider;
         this.onProfileCandidates = onProfileCandidates;
         Title = "Muse";
         Width = 1024;
@@ -68,7 +71,7 @@ public sealed class PopupAuthWindow : Window
                 var deferral = e.GetDeferral();
                 try
                 {
-                    var child = new PopupAuthWindow(environment, onBasicAuth, onProfileCandidates) { Owner = this };
+                    var child = new PopupAuthWindow(environment, onBasicAuth, avatarScanScriptProvider, onProfileCandidates) { Owner = this };
                     child.Show();
                     e.NewWindow = await child.InitializeAsync();
                 }
@@ -119,7 +122,8 @@ public sealed class PopupAuthWindow : Window
                 elapsedMs += delayMs;
                 if (closed || generation != profileScanGeneration) return;
                 var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
-                var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+                var avatarRaw = await core.ExecuteScriptAsync(
+                    avatarScanScriptProvider?.Invoke() ?? AvatarHelper.BuildScanScript("", ""));
                 if (!closed && generation == profileScanGeneration)
                     onProfileCandidates?.Invoke(emailRaw, avatarRaw, elapsedMs);
             }

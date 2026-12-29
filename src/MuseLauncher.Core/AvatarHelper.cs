@@ -6,14 +6,14 @@ namespace MuseLauncher.Core;
 public sealed record AvatarCandidate(string Url, int Score);
 
 /// <summary>
-/// 登录头像的页面识别：扫描 img 并按启发式打分（账号中心邮箱行附近、
-/// alt/aria 含头像/profile、圆形小图），排除 logo/图标/聊天图片。
+/// 登录头像的页面识别：强锚定打分（本人邮箱/名字紧邻、资料页语义区），
+/// 排除空间图标、logo/图标/占位图与方形图，宁可不读也不读错。
 /// 只做本机识别；图片字节在页面上下文 fetch（带会话）后回传本机保存。
 /// </summary>
 public static class AvatarHelper
 {
     public const int MaxImageBytes = 2 * 1024 * 1024;
-    public const int MinScore = 40;
+    public const int MinScore = 80;
     private const int MaxUrlLength = 4096;
     private const int MaxDataUrlLength = 1500000;
 
@@ -118,21 +118,43 @@ public static class AvatarHelper
             && SameAvatarCandidateUrl(previousUrl, currentUrl);
     }
 
+
+    /// <summary>
+    /// 生成带本人身份锚定的扫描脚本：账号名/邮箱以 JSON 字面量注入，
+    /// 扫描只认本人名字/邮箱紧邻或资料页语义区的头像（见 ScanScript）。
+    /// 名字/邮箱为空时对应锚点不启用（邮箱未知时任意邮箱弱锚定）。
+    /// </summary>
+    public static string BuildScanScript(string? accountName, string? accountEmail)
+        => ScanScript
+            .Replace("__MY_NAME__", JsonSerializer.Serialize((accountName ?? "").Trim()))
+            .Replace("__MY_EMAIL__", JsonSerializer.Serialize((accountEmail ?? "").Trim().ToLowerInvariant()));
+
     /// <summary>
     /// 页面只读扫描脚本：遍历 img、video、canvas 与带头像语义的背景图元素打分，
     /// 返回得分最高的至多 5 个候选 JSON（低分候选也返回，供日志诊断为何没读到）。
     /// 形象可能是动图、视频、canvas 动画或 blob 地址：video/canvas 额外加分
     /// （真实形象常是这类元素，页面里同时存在的默认图 img 不应抢先），
     /// 取图时由 BuildFetchScript 截取视频当前帧，canvas 直接导出当前帧。
-    /// 排除：未加载完成、空白 canvas、svg、logo/icon/emoji 类、过大/过小、非近方形；
-    /// 加分：邮箱行附近、alt/aria/class 含头像/profile/account、圆形裁剪、
-    /// 位于按钮内、位于导航/侧栏区域。
+    /// 排除：未加载完成、空白 canvas、svg、logo/icon/emoji/占位图、空间卡片/链接内
+    /// 的空间图标、方形图（video/canvas 动图形象豁免圆角）、过大/过小、宽高比偏离 1:1；
+    /// 强锚定（须满足其一，否则不返回）：本人邮箱紧邻（已知邮箱须一致，未知时任意
+    /// 邮箱弱锚定）、本人名字紧邻（紧凑容器内，窄窗口顶部胶囊加分）、资料/设置页
+    /// 头像语义区。中央大头像上限 256px 仅限资料/设置页且名字锚定，其余 160px。
+    /// 门槛 MinScore=80：邮箱/名字锚定 70 + 圆形 20 + 近方形 10 起步过线；
+    /// 资料区 40 + 语义标签 40 + 圆形 20 过线。直接用 ScanScript 时占位符未替换，
+    /// 必须经 BuildScanScript 注入账号名/邮箱后执行。
     /// </summary>
     public const string ScanScript = """
         (function(){try{
+        var myName=__MY_NAME__,myEmail=__MY_EMAIL__;
         var emailRe=/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}/;
-        var bad=/logo|icon|emoji|sticker|sprite|banner|gift|badge/i;
+        var bad=/logo|icon|emoji|sticker|sprite|banner|gift|badge|space|artifact|空间|placeholder|default-avatar|avatar-default|no-avatar/i;
         var hint=/avatar|profile|account|头像|个人资料|账户|账号/i;
+        var spaceLink=/\/(spaces?|artifacts?|apps?|library|chats?)\//i;
+        var spaceHint=/space|artifact|空间/i;
+        var profilePage=/accountscenter\./i.test(location.hostname)
+          ||/(settings|profile|account)/i.test(location.pathname);
+        var narrow=window.innerWidth<760;
         var out=[];
         var els=[];
         for(var i=0;i<document.images.length;i++)els.push({e:document.images[i],c:-1});
@@ -148,8 +170,8 @@ public static class AvatarHelper
         var isCanvas=img.tagName==='CANVAS';
         var r=img.getBoundingClientRect();
         var w=r.width,h=r.height;
-        if(w<20||w>160||h<20||h>160)continue;
-        var ratio=w/h;if(ratio<0.7||ratio>1.43)continue;
+        if(w<20||w>256||h<20||h>256)continue;
+        var ratio=w/h;if(ratio<0.85||ratio>1.18)continue;
         var src='';
         if(isVideo){
           if(img.readyState<2||img.videoWidth<24||img.videoHeight<24)continue;
@@ -179,26 +201,55 @@ public static class AvatarHelper
         var label=((img.alt||'')+' '+(img.getAttribute('aria-label')||'')+' '+(img.title||'')
           +' '+(typeof img.className==='string'?img.className:'')+' '+(img.id||''));
         if(bad.test(label)||bad.test(src.slice(0,512)))continue;
-        var score=(isVideo||isCanvas)?25:0;
-        if(hint.test(label))score+=50;
-        var node=img,nearEmail=false,nearHint=false,inButton=false,inNav=false;
-        for(var d=0;d<6&&node;d++){node=node.parentElement;if(!node)break;
-          var t=(node.innerText||'').slice(0,500);
-          if(emailRe.test(t))nearEmail=true;
-          var nl=((node.getAttribute&&node.getAttribute('aria-label'))||'')
-            +' '+(typeof node.className==='string'?node.className:'');
-          if(hint.test(nl))nearHint=true;
-          if(node.tagName==='BUTTON'||node.tagName==='A'
-            ||(node.getAttribute&&node.getAttribute('role')==='button'))inButton=true;
-          if(node.tagName==='NAV'||node.tagName==='ASIDE'||node.tagName==='HEADER')inNav=true;}
-        if(nearEmail)score+=60;
-        if(nearHint)score+=30;
-        if(inButton)score+=15;
-        if(inNav)score+=15;
+        var round=false;
         try{var cs=getComputedStyle(img);
           var rad=parseFloat(cs.borderTopLeftRadius)||0;
-          if(rad>=w*0.4)score+=20;}catch(e){}
+          if(rad>=w*0.4)round=true;}catch(e){}
+        // 方形图（空间图标多为方形/圆角方形）不读；动图形象 video/canvas 豁免圆角，
+        // 但仍须强锚定。背景图元素本身带 avatar 语义类，同样要求圆形。
+        if(!round&&!isVideo&&!isCanvas)continue;
+        var emailAnchor=false,nameAnchor=false,nearHint=false,inButton=false,inNav=false,excluded=false;
+        var node=img;
+        for(var d=0;d<6&&node;d++){node=node.parentElement;if(!node)break;
+          var nl=((node.getAttribute&&node.getAttribute('aria-label'))||'')
+            +' '+(typeof node.className==='string'?node.className:'');
+          if(spaceHint.test(nl))excluded=true;
+          if(node.tagName==='A'){
+            var href=node.getAttribute('href')||'';
+            if(spaceLink.test(href))excluded=true;
+            inButton=true;}
+          if(node.tagName==='BUTTON'
+            ||(node.getAttribute&&node.getAttribute('role')==='button'))inButton=true;
+          if(node.tagName==='NAV'||node.tagName==='ASIDE'||node.tagName==='HEADER')inNav=true;
+          if(hint.test(nl))nearHint=true;
+          var nr=node.getBoundingClientRect?node.getBoundingClientRect():null;
+          var compact=nr&&nr.height<=220&&nr.width<=520;
+          var roomy=profilePage&&nr&&nr.height<=420&&nr.width<=720;
+          if(compact||roomy){
+            var t=(node.innerText||'').slice(0,compact?220:400);
+            if(t.length<=(compact?220:400)){
+              var em=t.match(emailRe);
+              if(em){
+                if(myEmail){if(em[0].toLowerCase()===myEmail)emailAnchor=true;}
+                else emailAnchor=true;}
+              if(myName.length>=2&&t.indexOf(myName)>=0)nameAnchor=true;}}}
+        if(excluded)continue;
+        var profileZone=profilePage&&(hint.test(label)||nearHint);
+        if(!emailAnchor&&!nameAnchor&&!profileZone)continue;
+        // 中央大头像（>160px）仅限资料/设置页且本人名字锚定。
+        if((w>160||h>160)&&!(profilePage&&nameAnchor))continue;
+        var score=(isVideo||isCanvas)?25:0;
+        if(emailAnchor)score+=myEmail?70:55;
+        if(nameAnchor)score+=70;
+        if(profileZone)score+=40;
+        if(hint.test(label))score+=40;
+        if(nearHint)score+=20;
+        if(inButton)score+=10;
+        if(inNav)score+=10;
+        if(round)score+=20;
         if(ratio>0.9&&ratio<1.11)score+=10;
+        // 窄窗口移动布局：顶部胶囊（头像+名字）距顶小，名字锚定时加分。
+        if(nameAnchor&&r.top<180)score+=narrow?20:15;
         if(score>=15)out.push({u:src,s:score});}
         out.sort(function(a,b){return b.s-a.s;});
         var seen={},dedup=[];

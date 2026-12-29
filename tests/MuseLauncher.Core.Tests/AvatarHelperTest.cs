@@ -156,6 +156,20 @@ public class AvatarHelperTest
         => Assert.Contains("!img.complete", AvatarHelper.ScanScript);
 
     [Fact]
+    public void BuildScanScript_InjectsIdentityAndEscapes()
+    {
+        var script = AvatarHelper.BuildScanScript("小舟\"x", " Zhou@Example.com ");
+        Assert.DoesNotContain("__MY_NAME__", script);
+        Assert.DoesNotContain("__MY_EMAIL__", script);
+        Assert.Contains("小舟", script);
+        Assert.Contains("zhou@example.com", script);
+        // 空间图标排除与强锚定规则在脚本内。
+        Assert.Contains("spaceLink", script);
+        Assert.Contains("nameAnchor", script);
+        Assert.Equal(80, AvatarHelper.MinScore);
+    }
+
+    [Fact]
     public void AccountJson_RoundTrip_AvatarManual()
     {
         var accounts = new List<Account>

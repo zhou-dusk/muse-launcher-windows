@@ -58,6 +58,15 @@ public sealed class AccountWebHost : IAsyncDisposable
     public event Action<AccountWebHost>? RendererFailed;
     public event Action<AccountWebHost, string>? CurrentUrlChanged;
     public event Action<AccountWebHost, string>? DownloadCompleted;
+    /// <summary>本人账号名/邮箱提供方（MainWindow 注入，取最新值），头像扫描强锚定用。</summary>
+    public Func<(string Name, string Email)>? ProfileIdentityProvider { get; set; }
+
+    private string AvatarScanScript()
+    {
+        var (name, email) = ProfileIdentityProvider?.Invoke() ?? ("", "");
+        return AvatarHelper.BuildScanScript(name, email);
+    }
+
     /// <summary>弹窗（Meta 账号中心/muse.ai）扫描到的邮箱/头像候选原始 JSON 与本轮扫描距导航完成的毫秒数，供回填当前账号。</summary>
     public event Action<AccountWebHost, string, string, int>? ProfileCandidatesFound;
 
@@ -199,6 +208,7 @@ public sealed class AccountWebHost : IAsyncDisposable
         try
         {
             popup = new PopupAuthWindow(environment, OnBasicAuthenticationRequested,
+                AvatarScanScript,
                 (emailRaw, avatarRaw, scanElapsedMs) =>
                 {
                     if (!disposing)
@@ -666,8 +676,8 @@ public sealed class AccountWebHost : IAsyncDisposable
     /// </summary>
     public Task<string> EvalEmailCandidatesAsync() => Core.ExecuteScriptAsync(EmailHelper.ScanScript);
 
-    /// <summary>只读扫描页面 img 的头像候选（启发式打分），返回 JSON 数组字符串。</summary>
-    public Task<string> EvalAvatarCandidatesAsync() => Core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+    /// <summary>只读扫描页面头像候选（本人名字/邮箱强锚定），返回 JSON 数组字符串。</summary>
+    public Task<string> EvalAvatarCandidatesAsync() => Core.ExecuteScriptAsync(AvatarScanScript());
 
     /// <summary>
     /// 在页面上下文 fetch 头像图片（带会话、限大小/类型，失败退 canvas），
@@ -763,18 +773,18 @@ public sealed class AccountWebHost : IAsyncDisposable
             if (!MuseUrlHelper.IsMetaAccountsCenterPage(url)
                 && !MuseUrlHelper.IsMetaPage(url)) return ("[]", "[]");
             var emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
-            var avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            var avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             var firstBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
             await Task.Delay(2500, cancellationToken);
             emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
-            avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+            avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             var secondBest = AvatarHelper.PickBest(AvatarHelper.ParseCandidates(avatarRaw));
             if (!AvatarHelper.SameAvatarCandidateUrl(firstBest?.Url, secondBest?.Url)
                 && secondBest != null)
             {
                 await Task.Delay(3000, cancellationToken);
                 emailRaw = await core.ExecuteScriptAsync(EmailHelper.ScanScript);
-                avatarRaw = await core.ExecuteScriptAsync(AvatarHelper.ScanScript);
+                avatarRaw = await core.ExecuteScriptAsync(AvatarScanScript());
             }
             return (emailRaw, avatarRaw);
         }

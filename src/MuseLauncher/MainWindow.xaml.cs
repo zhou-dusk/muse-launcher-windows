@@ -819,6 +819,11 @@ public partial class MainWindow : Window
             host.CurrentUrlChanged += OnCurrentUrlChanged;
             host.DownloadCompleted += OnAccountDownloadCompleted;
             host.ProfileCandidatesFound += OnPopupProfileCandidates;
+            host.ProfileIdentityProvider = () =>
+            {
+                var a = store.FindById(id);
+                return (a?.Name ?? "", a?.Email ?? "");
+            };
             return host;
         }
         catch
